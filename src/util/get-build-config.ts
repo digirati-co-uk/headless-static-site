@@ -170,7 +170,32 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
 
   const files = builtIns.fileHandler || new FileHandler(fs, cwd);
 
-  const useBuiltInScripts = config.builtInScripts !== false;
+  const builtInScriptsConfig = config.builtInScripts;
+  if (
+    builtInScriptsConfig !== undefined &&
+    typeof builtInScriptsConfig !== "boolean" &&
+    (!Array.isArray(builtInScriptsConfig) || builtInScriptsConfig.some((id) => typeof id !== "string" || !id))
+  ) {
+    throw new Error("Invalid builtInScripts configuration: expected a boolean or list of built-in script IDs.");
+  }
+  const allowAllBuiltIns = builtInScriptsConfig === undefined || builtInScriptsConfig === true;
+  const allowedBuiltInIds = Array.isArray(builtInScriptsConfig) ? new Set(builtInScriptsConfig) : null;
+  if (allowedBuiltInIds) {
+    const knownBuiltInIds = new Set(
+      [
+        ...builtIns.rewrites,
+        ...builtIns.extractions,
+        ...builtIns.enrichments,
+        ...(builtIns.collectionFinalizers || []),
+        ...builtIns.linkers,
+      ].map((step) => step.id)
+    );
+    for (const id of allowedBuiltInIds) {
+      if (!knownBuiltInIds.has(id)) {
+        throw new Error(`Unknown built-in script "${id}" in builtInScripts.`);
+      }
+    }
+  }
 
   const cacheDir = options.cacheRoot
     ? getExternalCacheDirectory(options.cacheRoot, Boolean(options.dev))
@@ -219,8 +244,13 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   const globals = getNodeGlobals();
 
   // Resolve IDs before selection and lifecycle setup, including store-only steps.
+  const selectBuiltIns = <T extends { id: string }>(builtIn: T[]) => {
+    if (allowAllBuiltIns) return builtIn;
+    if (allowedBuiltInIds) return builtIn.filter((step) => allowedBuiltInIds.has(step.id));
+    return [];
+  };
   const mergeScripts = <T extends { id: string }>(builtIn: T[], custom: T[]) =>
-    [...new Map([...(useBuiltInScripts ? builtIn : []), ...custom].map((step) => [step.id, step])).values()];
+    [...new Map([...selectBuiltIns(builtIn), ...custom].map((step) => [step.id, step])).values()];
   const allExtractions = mergeScripts(builtIns.extractions, globals.extractions);
   const allEnrichments = mergeScripts(builtIns.enrichments, globals.enrichments);
   const allCollectionFinalizers = mergeScripts(builtIns.collectionFinalizers || [], globals.collectionFinalizers);
@@ -234,7 +264,9 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   log("Available rewrites:", allRewrites.map((e) => e.id).join(", "));
 
   // We manually skip some.
-  const toRun = new Set(config.run || (useBuiltInScripts ? builtIns.defaultRun : []));
+  const toRun = new Set(
+    config.run || (allowAllBuiltIns ? builtIns.defaultRun : allowedBuiltInIds ? Array.from(allowedBuiltInIds) : [])
+  );
   // If topic extraction is configured, ensure the step runs even when omitted from `run`.
   if (config.config?.["extract-topics"]) {
     toRun.add("extract-topics");
@@ -261,7 +293,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   // Store-only steps need lifecycle hooks too; unselected project scripts must not run setup/collect.
   const activeScriptIds = new Set([...toRun, ...stores.flatMap((store) => config.stores[store].run || [])]);
   const availableScripts = <T extends { id: string }>(scripts: T[]) =>
-    useBuiltInScripts ? scripts : scripts.filter((script) => activeScriptIds.has(script.id));
+    allowAllBuiltIns ? scripts : scripts.filter((script) => activeScriptIds.has(script.id));
 
   const manifestRewrites = rewrites.filter((e) => e.types.includes("Manifest"));
   const collectionRewrites = rewrites.filter((e) => e.types.includes("Collection"));

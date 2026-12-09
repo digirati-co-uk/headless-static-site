@@ -28,7 +28,7 @@ export interface IIIFRC {
     url: string;
   };
   run?: string[];
-  builtInScripts?: boolean;
+  builtInScripts?: boolean | string[];
   generators?: Record<string, GeneratorConfig>;
   stores: Record<string, IIIFRemoteStore | IIIFJSONStore | IIIFMemoryStore>;
   slugs?: Record<string, SlugConfig>;

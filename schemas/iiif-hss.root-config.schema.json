@@ -22,7 +22,13 @@
       ]
     },
     "run": { "$ref": "#/$defs/stringArray" },
-    "builtInScripts": { "type": "boolean", "default": true },
+    "builtInScripts": {
+      "oneOf": [
+        { "type": "boolean" },
+        { "$ref": "#/$defs/stringArray" }
+      ],
+      "default": true
+    },
     "generators": {
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/generator" }

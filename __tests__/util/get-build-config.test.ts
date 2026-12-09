@@ -112,6 +112,64 @@ describe("getBuildConfig search indexNames", () => {
     expect(empty.allRewrites).toEqual([]);
   });
 
+  test("allows selecting specific built-in scripts by id", async () => {
+    const custom = { id: "extract-runtime-hints", types: ["Manifest"], handler: async () => ({}) };
+    const storeOnly = { ...custom, id: "store-only" };
+    const unused = { ...custom, id: "unused" };
+    (global as any).__hss = { extractions: [custom, storeOnly, unused] };
+    const result = await getBuildConfig(
+      { cwd: testDir, scripts: "./no-scripts-here" },
+      {
+        ...defaultBuiltIns,
+        customConfig: {
+          builtInScripts: ["collection-item-order", "collection-thumbnail", "featured-part-of"],
+          run: [custom.id, "collection-item-order", "collection-thumbnail", "featured-part-of"],
+          stores: { local: { type: "iiif-json", path: "./content", run: [storeOnly.id] } },
+        },
+      }
+    );
+    expect(result.allExtractions).toEqual([custom, storeOnly]);
+    expect(result.extractions).toEqual([custom]);
+    expect(result.allEnrichments).toEqual([]);
+    expect(result.allRewrites).toEqual([]);
+    expect(result.allLinkers).toEqual([]);
+    expect(result.collectionFinalizers.map((step) => step.id)).toEqual([
+      "collection-item-order",
+      "collection-thumbnail",
+      "featured-part-of",
+    ]);
+
+    (global as any).__hss = undefined;
+    const implicitRun = await getBuildConfig(
+      { cwd: testDir, scripts: "./no-scripts-here" },
+      {
+        ...defaultBuiltIns,
+        customConfig: {
+          builtInScripts: ["collection-item-order", "featured-part-of"],
+          stores: { local: { type: "iiif-json", path: "./content" } },
+        },
+      }
+    );
+    expect(implicitRun.collectionFinalizers.map((step) => step.id)).toEqual([
+      "collection-item-order",
+      "featured-part-of",
+    ]);
+    expect(implicitRun.extractions).toEqual([]);
+
+    await expect(
+      getBuildConfig(
+        { cwd: testDir, scripts: "./no-scripts-here" },
+        {
+          ...defaultBuiltIns,
+          customConfig: {
+            builtInScripts: ["not-a-real-built-in"],
+            stores: { local: { type: "iiif-json", path: "./content" } },
+          },
+        }
+      )
+    ).rejects.toThrow(/Unknown built-in script "not-a-real-built-in"/);
+  });
+
   test("runs scripts in configured order within each phase", async () => {
     const result = await getBuildConfig(
       { cwd: testDir, scripts: "./no-scripts-here" },

@@ -50,12 +50,12 @@ replacement also works without adding an explicit `run` entry. Repeated project
 registrations use the latest registration for that ID. IDs in different script
 kinds remain independent.
 
-Set `builtInScripts: false` to use only project scripts from the scripts directory.
-This removes all built-in extractions (including runtime hints), enrichments, rewrites,
+Set `builtInScripts: false` to use only project scripts from the scripts directory, or pass an array of built-in script IDs (for example `builtInScripts: ["collection-item-order", "collection-thumbnail", "featured-part-of"]`) to opt into specific built-in steps while owning the rest locally.
+Disabling built-ins removes unselected built-in extractions (including runtime hints), enrichments, rewrites,
 linkers and collection finalizers, and disables the default run list. Select project scripts explicitly in
-`run` or each store's `run`. Within each build phase, scripts run in `run` order;
+`run` or each store's `run` (when `run` is omitted with an array `builtInScripts`, those listed built-ins run by default). Within each build phase, scripts run in `run` order;
 store-only steps follow the global steps. Projects using runtime helpers should provide their own
-`extract-runtime-hints` step to emit `hss:runtime` metadata.
+`extract-runtime-hints` step (or include it in `builtInScripts`) to emit `hss:runtime` metadata.
 
 Production output omits source store configuration, editable source paths, and overrides by default. Opt in only when those operational details are safe to publish:
 
