@@ -550,6 +550,47 @@ client folder layouts, eight separately configured recipes and build verificatio
 See [the Vite featured homepage example](examples/vite-featured/README.md) for a
 working page, authoring examples and one runnable build verification script.
 
+### Built-in extraction options
+
+Select steps in `run` or `stores.<store>.run`. Set their options in `config` or
+override them for one store under `stores.<store>.config`.
+
+```yaml
+config:
+  extract-thumbnail:
+    width: 1080
+    dereference: true
+    fallbackSizes: [{ width: 256 }]
+  extract-label-string:
+    language: nl
+    includeCollections: true
+    includeInternational: true
+  extract-topics:
+    language: nl
+    translate: false
+    commaSeparated: [material]
+    topicTypes:
+      material: [Materiaal, Material]
+```
+
+- `extract-thumbnail` defaults to requesting a 256 × 256 thumbnail for a Manifest.
+  When set, `width` also sets the default `height`. `fallbackSizes` tries the primary
+  size and the listed sizes in order, accepting candidates that fit within each
+  size. If none fit, ordinary thumbnail selection applies at the primary size.
+  `dereference: true` lets the step load Image API details through the build's
+  configured fetch and network cache.
+- `extract-label-string` defaults to writing a Manifest's first label as
+  `meta.label`. Set `language` to select a specific language.
+  `includeCollections` extends extraction to Collections, and
+  `includeInternational` publishes the source language maps as `meta.intlLabel`
+  and `meta.intlSummary` when present.
+- `extract-topics` groups metadata labels defined in `topicTypes`. Each topic can
+  name one label or an array of labels. Repeated fields contribute all values in
+  the preferred language, with language-neutral or available values as fallbacks.
+  `commaSeparated` splits values for the specified topic types. Terms retain
+  their first occurrence. The default language is English, with label translation
+  enabled. Set `translate: false` for offline builds or when metadata labels
+  already match the configured names.
 
 ### Build performance controls
 
@@ -796,3 +837,27 @@ Integrations still support copying caller-supplied prebuilt output when a build
 is skipped. They do not delete that source directory. Publishers restoring
 caches must keep reusable cache data separate from public output and remove
 only their own stale generated files before page generation or artifact copying.
+
+### Managed build metadata
+
+A build-wide collector can enqueue additional artifacts under public `meta/`.
+Use a path relative to that directory. HSS includes the result in
+`meta/build.json` and removes obsolete managed artifacts on a full rebuild.
+
+```js
+async function collect(resources, { build }) {
+  await build.metaFiles.saveJson("object-list.json", Object.values(resources));
+  await build.metaFiles.writeFile("notes/readme.txt", "Object inventory\n");
+}
+```
+
+Core paths such as `build.json`, `sitemap.json`, and the `search/` directory
+are reserved. When migrating an existing collector, delete its corresponding
+legacy copy under the cache's `files/meta/` directory once. Enqueue each
+artifact once in a collector. For databases, finalize and close the database
+before passing its bytes to `writeFile`.
+
+Store-only scripts declared in `stores.<id>.run` can contribute schemas for
+configured search indexes. Collection finalizers can contribute to the
+configured default index using `searchDefault`. A named schema takes priority
+when both match.

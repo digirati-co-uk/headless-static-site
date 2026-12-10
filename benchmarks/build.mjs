@@ -1,12 +1,14 @@
 import { parseArgs } from "node:util";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { writeFile } from "node:fs/promises";
-import { build, resolveConfigSource } from "../build/library.js";
+
 
 const { values } = parseArgs({
   options: {
     cwd: { type: "string" },
     report: { type: "string" },
+    library: { type: "string" },
     "no-cache": { type: "boolean", default: false },
     "no-extraction-cache": { type: "boolean", default: false },
     "no-sqlite": { type: "boolean", default: false },
@@ -15,10 +17,12 @@ const { values } = parseArgs({
 });
 if (!values.cwd || !values.report)
   throw new Error(
-    "Usage: node benchmarks/build.mjs --cwd <fixture> --report <file.json> [--no-cache] [--no-sqlite] [--descriptors] [--no-extraction-cache]"
+    "Usage: node benchmarks/build.mjs --cwd <fixture> --report <file.json> [--no-cache] [--no-sqlite] [--descriptors] [--no-extraction-cache] [--library <path>]"
   );
 const cwd = resolve(values.cwd),
   report = resolve(values.report);
+const library = values.library ? pathToFileURL(resolve(values.library)) : new URL("../build/library.js", import.meta.url);
+const { build, resolveConfigSource } = await import(library.href);
 process.chdir(cwd);
 const { config } = await resolveConfigSource(undefined, cwd);
 if (values["no-sqlite"]) {
