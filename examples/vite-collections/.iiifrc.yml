@@ -36,10 +36,19 @@ stores:
   mixed:
     type: iiif-json
     path: ./fixtures/mixed
-    base: ./fixtures/mixed
     destination: collections/mixed
-    pattern: '**/*.json'
+    pattern: '**/*.{json,yaml,yml}'
     subFiles: true
+    run: [extract-label-string, extract-topics]
+    config:
+      extract-label-string:
+        language: nl
+        includeCollections: true
+        includeInternational: true
+      extract-topics:
+        language: nl
+        translate: false
+        topicTypes: { material: [Material, Materiaal] }
   cross-store:
     type: iiif-json
     path: ./fixtures/cross-store
@@ -79,7 +88,7 @@ stores:
     base: ./fixtures/filtered
     destination: collections/filtered
     pattern: '**/*.json'
-    ignore: ['**/drafts/**']
+    ignore: ['drafts/**']
   # Declared last deliberately: curated slugs resolve independently of store order.
   shared-objects:
     type: iiif-json

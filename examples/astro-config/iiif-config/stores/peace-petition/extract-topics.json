@@ -2,7 +2,7 @@
   "topicTypes": {
     "location": ["Location"]
   },
-  "translate": true,
+  "translate": false,
   "language": "en",
   "commaSeparated": []
 }

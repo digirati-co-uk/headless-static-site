@@ -4,12 +4,32 @@
   "label": {
     "en": [
       "A local object"
-    ]
+    ],
+    "nl": ["Een lokaal object"]
   },
   "summary": {
     "en": [
       "Illustrative teaching object; no external service is needed to run this example."
     ]
   },
-  "items": []
+  "metadata": [
+    {
+      "label": { "en": ["Material"], "nl": ["Materiaal"] },
+      "value": { "en": ["Paper"], "nl": ["Papier"] }
+    },
+    {
+      "label": { "nl": ["Materiaal"] },
+      "value": { "none": ["Inkt", "Papier"] }
+    }
+  ],
+  "items": [
+    {
+      "id": "https://example.org/samples/mixed/local/canvas/front",
+      "type": "Canvas",
+      "label": { "en": ["Front"] },
+      "width": 1200,
+      "height": 800,
+      "items": []
+    }
+  ]
 }

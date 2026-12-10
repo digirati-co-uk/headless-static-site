@@ -42,17 +42,23 @@ membership, and bounded child embedding alongside the eight recipe checks.
 | --- | --- |
 | `option-a` | `collection.json` without `items`, three sibling IIIF collection files, and an `objects/` folder containing manifests. |
 | `option-b` | Nested folders, each with `collection.json` without `items` and three manifests. |
-| `mixed` | `collection.yml` with ordered slugs, a local manifest, and nested `_collection.json`; JSON-only discovery with `subFiles: true`. |
+| `mixed` | `collection.yml` with ordered slugs, JSON and YAML manifests with a shared filename prefix, and `subFiles: true` for object notes and canvas OCR. |
 | `cross-store` | `_collection.yaml` selects objects from other stores, a collection folder, an in-memory object, and an external IIIF reference. Automatic grouping is disabled. |
 | `automatic` | `_collection.yml`, implicit descendant folders, a per-store `folder-collections` step, and custom folder labels. |
 | `scripted` | An empty `collection.json` populated and sorted by ordinary collection enrichment. |
 | `legacy` | Presentation 2 `collection.json` upgraded to Presentation 3, then merged with a local manifest with the same ID. |
 | `filtered` | `collection.yaml`, a published subtree, an intentionally empty collection and an ignored draft subtree. |
 
-The stores use separate `base`/`destination` namespaces, so repeated filenames
+The stores use separate `destination` namespaces, so repeated filenames
 such as `manifest-a.json` stay distinct. Slugs describe output paths, not resource
 types: a manifest can live at `collections/option-b/inner-collection-1/manifest-a`.
 Its resource endpoint still ends in `/manifest.json`.
+The `mixed` store lets `base` default to its source directory. Its manifest
+sidecar `local/description.json` and canvas sidecar `local/canvases/0/ocr.json`
+are available alongside the emitted manifest, with their relative URLs preserved.
+It also publishes Dutch display labels and multilingual metadata for its
+manifests and collections. Repeated material fields contribute all their Dutch
+or language-neutral values to the topic index.
 
 ## The client layouts
 

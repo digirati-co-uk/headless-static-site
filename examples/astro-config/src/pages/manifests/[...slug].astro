@@ -23,7 +23,9 @@ const label = manifest?.label?.en?.[0] || loaded.meta?.label || loaded.slug;
 
     <div class="panel stack">
       <h2>Resolved JSON source</h2>
-      <p class="small">{loaded.links.json || "Unavailable"}</p>
+      <p class="small">
+        {loaded.links.json ? <a href={loaded.links.json}>Open manifest JSON</a> : "Unavailable"}
+      </p>
     </div>
 
     <div class="panel stack">

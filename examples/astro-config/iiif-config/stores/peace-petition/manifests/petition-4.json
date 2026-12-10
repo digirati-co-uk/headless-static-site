@@ -1,0 +1,38 @@
+{
+  "@context": "http://iiif.io/api/presentation/3/context.json",
+  "id": "https://example.org/peace-petition/petition-4/manifest.json",
+  "type": "Manifest",
+  "label": {
+    "en": [
+      "Peace Petition 4"
+    ]
+  },
+  "metadata": [
+    {
+      "label": {
+        "en": [
+          "Location"
+        ]
+      },
+      "value": {
+        "en": [
+          "Mold"
+        ]
+      }
+    }
+  ],
+  "items": [
+    {
+      "id": "https://example.org/peace-petition/petition-4/canvas/1",
+      "type": "Canvas",
+      "label": {
+        "en": [
+          "Sample page"
+        ]
+      },
+      "width": 1200,
+      "height": 1800,
+      "items": []
+    }
+  ]
+}

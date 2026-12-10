@@ -41,7 +41,22 @@ assert.deepEqual(slugs(await read("collections/mixed")), [
   "manifests/map",
   "collections/mixed/nested",
   "collections/mixed/local",
+  "collections/mixed/local-edition",
 ]);
+const mixed = new URL("collections/mixed/", root);
+const readMixed = async (path) => JSON.parse(await readFile(new URL(path, mixed), "utf8"));
+assert.deepEqual((await readMixed("local-edition/manifest.json")).label, { en: ["A companion edition"] });
+assert.deepEqual(await readMixed("local/description.json"), { description: "Catalog notes for the whole object." });
+assert.deepEqual(await readMixed("local/canvases/0/ocr.json"), { text: "Handwritten title on the front." });
+const localManifest = await readMixed("local/manifest.json");
+const localMetadata = await readMixed("local/meta.json");
+assert.equal(localMetadata.label, "Een lokaal object");
+assert.deepEqual(localMetadata.intlLabel, localManifest.label);
+assert.deepEqual(localMetadata.intlSummary, localManifest.summary);
+const mixedMetadata = await readMixed("meta.json");
+assert.equal(mixedMetadata.label, "Gemengd · samengestelde volgorde en mappen");
+assert.deepEqual(mixedMetadata.intlLabel, (await read("collections/mixed")).label);
+assert.deepEqual((await readMixed("local/indices.json")).material, ["Papier", "Inkt"]);
 assert.deepEqual(slugs(await read("collections/cross-store")), [
   "manifests/instrument",
   "collections/option-b/inner-collection-2",

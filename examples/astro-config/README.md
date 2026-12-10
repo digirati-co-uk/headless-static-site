@@ -1,16 +1,16 @@
-# Astro example (`iiif-config` folder mode)
+# Astro example with an editable IIIF admin
 
-Uses `iiif-hss/astro` with zero inline options:
-
-- `astro.config.mjs` calls `iiif()`
-- runtime config is loaded from `./iiif-config`
-- store definitions live in `iiif-config/stores/*.json`
-
-This example includes a remote store (`peace-petition`) with an inline `slugTemplate` declared directly in its store file.
+This example uses `iiif-hss/astro` with zero inline options. The integration
+loads the store and its topic extraction configuration from `iiif-config`.
+Five bundled sample manifests demonstrate location topics for Nannerch and
+Mold. Astro builds a page for each manifest, and HSS publishes the manifest
+JSON alongside the site.
 
 ## Run
 
-```bash
+```sh
 pnpm install
 pnpm dev
 ```
+
+Open [the collection](http://localhost:4321/collection) or [the IIIF admin](http://localhost:4321/iiif/_debug/).
