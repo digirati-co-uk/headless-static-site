@@ -48,6 +48,9 @@ interface IIIFServerOptions {
   configSource?: Omit<ResolvedConfigSource, "config">;
   reloadConfig?: () => Promise<IIIFRC>;
   projectRoot?: string;
+  scripts?: string;
+  port?: number;
+  preferDevBuild?: boolean;
   onBuild?: (event: IiifServerBuildEvent) => void | Promise<void>;
   onboarding?: {
     enabled?: boolean;
@@ -76,7 +79,10 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
   const app = new Hono();
   const projectRoot = resolve(serverOptions.projectRoot || process.cwd());
   const meUrl = serverOptions.customManifestEditor || "https://manifest-editor.digirati.services";
-  const baseServerUrl = () => resolveHostUrl(config.server?.url || "http://localhost:7111").replace(/\/+$/, "");
+  const port = serverOptions.port ?? 7111;
+  const baseServerUrl = () =>
+    resolveHostUrl((typeof config.server === "string" ? config.server : config.server?.url) || `http://localhost:${port}`)
+      .replace(/\/+$/, "");
   let configSource = serverOptions.configSource;
 
   app.use(async (c, next) => {
@@ -95,7 +101,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
   app.use(
     cors({
       origin: "*",
-      allowMethods: ["GET", "POST", "PUT", "PATCH", "OPTIONS"],
+      allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
       exposeHeaders: ["Content-Type", "X-IIIF-Post-Url", "Access-Control-Allow-Private-Network"],
       allowHeaders: ["Content-Type", "Access-Control-Request-Private-Network"],
     })
@@ -133,7 +139,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
   let savedFiles = new Map<string, SavedFile>();
   let outputSnapshot: Map<string, Buffer> | undefined;
   let editableSources: Record<string, { type: string; source: any }> | undefined;
-  const tracer = new Tracer();
+  let tracer = new Tracer();
   const storeRequestCaches = {};
   const buildStatusTracker = createBuildStatusTracker((status) => {
     emitter.emit("build-progress", status);
@@ -144,7 +150,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
   }
 
   function selectInitialPath(devPath: string, defaultPath: string) {
-    return existsSync(toProjectPath(devPath)) ? devPath : defaultPath;
+    return serverOptions.preferDevBuild !== false && existsSync(toProjectPath(devPath)) ? devPath : defaultPath;
   }
 
   const activePaths = {
@@ -163,6 +169,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
     buildStatusTracker.startBuild();
 
     let result: Awaited<ReturnType<typeof build>>;
+    const nextTracer = new Tracer();
     const buildFiles = new FileHandler(fs, projectRoot);
     if (options.dev) {
       buildFiles.savedFiles = new Map(savedFiles);
@@ -179,14 +186,16 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
         config = nextConfig;
         configSource = source;
       }
-      result = await build({ ...options, cwd: projectRoot }, defaultBuiltIns, {
+      result = await build({ scripts: serverOptions.scripts, ...options, cwd: projectRoot }, defaultBuiltIns, {
         fetch: serverOptions.fetch,
         storeRequestCaches,
         // Failed builds must not leave queued writes/copies in the next build.
         fileHandler: buildFiles,
         pathCache,
-        tracer,
-        customConfig: config,
+        tracer: nextTracer,
+        customConfig: options.dev && !config.server && serverOptions.port
+          ? { ...config, server: { url: baseServerUrl() } }
+          : config,
         customConfigSource: configSource,
         progress: buildStatusTracker.callbacks,
       });
@@ -226,6 +235,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
             }
         }
       }
+      tracer = nextTracer;
       if (isWatching) refreshWatchers();
       buildStatusTracker.completeBuild();
     } catch (error) {
@@ -283,7 +293,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
   app.get("/client.js", async (ctx) => {
     const localPath = join(projectRoot, "build", "client.js");
     try {
-      const file = await readFile(existsSync(localPath) ? localPath : require.resolve("iiif-hss/client"), "utf-8");
+      const file = await readFile(existsSync(localPath) ? localPath : join(dirname(require.resolve("iiif-hss/client")), "client.js"), "utf-8");
       ctx.header("Content-Type", "application/javascript");
       return ctx.body(file);
     } catch (error) {
@@ -580,10 +590,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
       return ctx.notFound();
     }
     if (!isSafeOutputPath(requestedPath)) return ctx.notFound();
-    let realPath = join(toProjectPath(activePaths.buildDir), requestedPath);
-    if (realPath.endsWith("meta.json")) {
-      realPath = join(toProjectPath(activePaths.cacheDir), requestedPath);
-    }
+    const realPath = join(toProjectPath(activePaths.buildDir), requestedPath);
 
     const headers: Record<string, string> = {
       //
@@ -595,15 +602,14 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
       headers["X-IIIF-Post-Url"] = manifestUrl;
     }
 
-    const isEdit = ctx.req.path.endsWith("/edit");
-    if (isEdit) {
-      const slug = ctx.req.path.replace("/edit", "").slice(1);
+    if (requestedPath.endsWith("/edit")) {
+      const slug = requestedPath.slice(0, -"/edit".length);
       const realPath = await resolveEditablePathForSlug(fileHandler, activePaths.buildDir, slug, editableSources);
       if (!realPath) {
         return ctx.notFound();
       }
 
-      const manifestId = ctx.req.path.replace("/edit", "/manifest.json");
+      const manifestId = ctx.req.path.slice(0, -"/edit".length) + "/manifest.json";
       const manifestUrl = `${baseServerUrl()}${manifestId}`;
 
       return ctx.redirect(`${meUrl}/editor/external?manifest=${manifestUrl}`);
@@ -614,11 +620,19 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
     const outputRoot = toProjectPath(activePaths.buildDir);
     if (outputSnapshot && realPath.startsWith(`${outputRoot}${sep}`)) {
       const file = outputSnapshot.get(realPath);
-      return file ? ctx.body(file as any, { headers }) : ctx.notFound();
+      if (file) return ctx.body(file as any, { headers });
+      if (!requestedPath.endsWith("/meta.json")) return ctx.notFound();
+    } else {
+      try {
+        return ctx.body((await readFile(realPath)) as any, { headers });
+      } catch (error) {
+        if (!["ENOENT", "ENOTDIR", "EISDIR"].includes((error as NodeJS.ErrnoException).code || "")) throw error;
+      }
+      if (!requestedPath.endsWith("/meta.json")) return ctx.notFound();
     }
     try {
-      // Before the first build, and for private metadata, read fresh bytes rather than caching filesystem reads forever.
-      return ctx.body((await readFile(realPath)) as any, { headers });
+      // Legacy private metadata is available for resources that do not publish meta.json.
+      return ctx.body((await readFile(join(toProjectPath(activePaths.cacheDir), requestedPath))) as any, { headers });
     } catch (error) {
       if (["ENOENT", "ENOTDIR", "EISDIR"].includes((error as NodeJS.ErrnoException).code || "")) return ctx.notFound();
       throw error;
@@ -626,19 +640,28 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
   });
 
   const saveManifest = async (ctx: Context) => {
-    const isManifest = ctx.req.path.endsWith("manifest.json");
-    if (!isManifest) {
+    if (!ctx.req.path.endsWith("/manifest.json")) return ctx.notFound();
+    let slug: string;
+    try {
+      slug = decodeURIComponent(ctx.req.path.slice(1, -"/manifest.json".length));
+    } catch {
       return ctx.notFound();
     }
-
-    // WIthout `/manifest.json`
-    const slug = ctx.req.path.replace("/manifest.json", "").slice(1);
+    if (!isSafeOutputPath(slug)) return ctx.notFound();
     const realPath = await resolveEditablePathForSlug(fileHandler, activePaths.buildDir, slug, editableSources);
     if (!realPath) {
       return ctx.notFound();
     }
 
-    const file = await ctx.req.json();
+    let file: unknown;
+    try {
+      file = await ctx.req.json();
+    } catch {
+      return ctx.json({ error: "Invalid JSON body" }, 400);
+    }
+    if (!file || typeof file !== "object" || Array.isArray(file)) {
+      return ctx.json({ error: "Expected a JSON object" }, 400);
+    }
     await fileHandler.saveJson(realPath, file, true);
     await cachedBuild({
       emit: true,
@@ -657,7 +680,7 @@ export async function createServer(config: IIIFRC, serverOptions: IIIFServerOpti
   return {
     request: app.request,
     fetch: app.fetch,
-    port: 7111,
+    port,
     _extra: {
       emitter,
       app,

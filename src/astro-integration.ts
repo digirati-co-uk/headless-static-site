@@ -4,7 +4,7 @@ import { cwd } from "node:process";
 import { fileURLToPath } from "node:url";
 import chalk from "chalk";
 import type { Plugin } from "vite";
-import { type IIIFHSSSPluginOptions, createIiifRuntime } from "./integrations/shared-iiif-runtime";
+import { type IIIFHSSSPluginOptions, type IiifBuildEvent, createIiifRuntime } from "./integrations/shared-iiif-runtime";
 
 type AstroCommand = "dev" | "build" | "preview" | "sync";
 
@@ -35,6 +35,7 @@ export type IiifAstroToolbarOptions = {
 };
 
 export type IiifAstroOptions = IIIFHSSSPluginOptions & {
+  onBuild?: (event: IiifBuildEvent) => void | Promise<void>;
   toolbar?: boolean | IiifAstroToolbarOptions;
 };
 
@@ -273,18 +274,18 @@ async function resolveFromPath(server: IiifServerLike, pathname: string, knownSl
   };
 }
 
-async function probeRemoteUrl(url: string) {
+async function probeRemoteUrl(url: string, request: typeof fetch) {
   const start = Date.now();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 5_000);
 
   try {
-    let response = await fetch(url, {
+    let response = await request(url, {
       method: "HEAD",
       signal: controller.signal,
     });
     if (response.status === 405 || response.status === 501) {
-      response = await fetch(url, {
+      response = await request(url, {
         method: "GET",
         signal: controller.signal,
       });
@@ -308,7 +309,7 @@ async function probeRemoteUrl(url: string) {
   }
 }
 
-async function buildHealthReport(server: IiifServerLike, resource: any) {
+async function buildHealthReport(server: IiifServerLike, resource: any, basePath: string, request: typeof fetch) {
   const checks: Array<{ id: string; label: string; status: "pass" | "warn" | "fail"; detail: string }> = [];
   const sourceType = resource?.source?.type || null;
 
@@ -331,7 +332,11 @@ async function buildHealthReport(server: IiifServerLike, resource: any) {
     });
   }
 
-  const localJsonPath = toRequestPath(resource?.links?.localJson);
+  const fullLocalPath = toRequestPath(resource?.links?.localJson);
+  const configuredBase = "/" + basePath.replace(/^\/+|\/+$/g, "");
+  const localJsonPath = configuredBase !== "/" && fullLocalPath?.startsWith(`${configuredBase}/`)
+    ? fullLocalPath.slice(configuredBase.length)
+    : fullLocalPath;
   if (localJsonPath) {
     try {
       const localResponse = await server.request(localJsonPath);
@@ -365,7 +370,7 @@ async function buildHealthReport(server: IiifServerLike, resource: any) {
         ? resource.links.remoteJson
         : null;
   if (remoteUrl) {
-    const remoteResult = await probeRemoteUrl(remoteUrl);
+    const remoteResult = await probeRemoteUrl(remoteUrl, request);
     checks.push({
       detail: remoteResult.ok
         ? `HTTP ${remoteResult.status} in ${remoteResult.durationMs}ms`
@@ -464,9 +469,9 @@ function rootToPath(root: unknown) {
  * Astro integration for iiif-hss.
  */
 export function iiifAstro(options: IiifAstroOptions = {}): AstroIntegrationLike {
-  const { toolbar: toolbarOption, ...runtimeOptions } = options;
+  const { toolbar: toolbarOption, onBuild, ...runtimeOptions } = options;
   const toolbar = normalizeToolbarOptions(toolbarOption);
-  const runtime = createIiifRuntime({ ...runtimeOptions, source: "astro" });
+  const runtime = createIiifRuntime({ ...runtimeOptions, source: "astro" }, { onBuild });
   let command: AstroCommand | null = null;
   let mode: string | null = null;
   let didRunBuild = false;
@@ -484,7 +489,7 @@ export function iiifAstro(options: IiifAstroOptions = {}): AstroIntegrationLike 
         const previewPort = previewServer.config.preview?.port || 4321;
         const previewUrl = runtime.resolveServerUrl(previewHost, previewPort, 4321);
         await runtime.setConfigServerUrl(previewUrl);
-        await runtime.mountHonoMiddleware(previewServer.middlewares as any);
+        await runtime.mountHonoMiddleware(previewServer.middlewares as any, false);
         logger.info(`${chalk.green`✓`} IIIF preview middleware mounted at ${runtime.basePath}`);
       },
     };
@@ -715,7 +720,7 @@ export function iiifAstro(options: IiifAstroOptions = {}): AstroIntegrationLike 
               return;
             }
 
-            const report = await buildHealthReport(iiifServer, resource);
+            const report = await buildHealthReport(iiifServer, resource, runtime.basePath, options.fetch ?? globalThis.fetch);
             toolbarApi.send(TOOLBAR_EVENTS.healthResult, report);
           } catch (error) {
             sendError("health-check", error);

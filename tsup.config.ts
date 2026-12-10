@@ -2,7 +2,7 @@ import { defineConfig } from "tsup";
 
 const baseConfig = {
   target: "node20",
-  format: ["esm"] as const,
+  format: "esm" as const,
   external: [],
   loader: {
     ".html": "text" as const,
@@ -12,7 +12,7 @@ const baseConfig = {
 export default defineConfig([
   {
     ...baseConfig,
-    clean: true,
+    clean: false,
     splitting: false,
     dts: false,
     outDir: "build",
@@ -24,11 +24,26 @@ export default defineConfig([
   {
     ...baseConfig,
     clean: false,
+    splitting: false,
+    dts: true,
+    outDir: "build",
+    format: ["esm", "cjs"],
+    entry: { client: "src/dev/client.ts" },
+  },
+  {
+    ...baseConfig,
+    clean: false,
+    dts: { only: true },
+    outDir: "build",
+    entry: { scripts: "lib/scripts.d.ts" },
+  },
+  {
+    ...baseConfig,
+    clean: false,
     splitting: true,
     dts: true,
     outDir: "build",
     entry: {
-      client: "src/dev/client.ts",
       "node-client": "src/dev/node-client.ts",
       library: "src/library.ts",
       slugs: "src/slugs.ts",

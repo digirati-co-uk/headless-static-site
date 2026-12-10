@@ -86,7 +86,7 @@ function toUrl(baseUrl: string, path: string) {
 }
 
 export function createIiifAstroClient(options: AstroIiifClientOptions = {}) {
-  const configuredBaseUrl = normalizeBaseUrl(options.baseUrl || "/iiif");
+  const configuredBaseUrl = normalizeBaseUrl(options.baseUrl ?? "/iiif");
   const routes = resolveAstroIiifRoutes(options.routes);
   const fetchFn = options.fetchFn || fetch;
   const useCache = options.cache ?? true;

@@ -1,3 +1,4 @@
+import { isSafeOutputPath } from "../output-validation.ts";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep as pathSeparator } from "node:path";
@@ -445,6 +446,8 @@ export function registerDebugUiRoutes({
     }
 
     const encoder = new TextEncoder();
+    const signal = ctx.req.raw.signal;
+    let cleanup = () => {};
     const stream = new ReadableStream({
       start(controller) {
         const pushStatus = (status: BuildStatus) => {
@@ -458,17 +461,21 @@ export function registerDebugUiRoutes({
           controller.enqueue(encoder.encode(": keepalive\n\n"));
         }, 15_000);
 
-        const cleanup = () => {
-          clearInterval(keepAlive);
-          if (typeof unsubscribe === "function") {
-            unsubscribe();
-          }
-        };
-
-        ctx.req.raw.signal.addEventListener("abort", () => {
+        const abort = () => {
           cleanup();
           controller.close();
-        });
+        };
+        cleanup = () => {
+          clearInterval(keepAlive);
+          if (typeof unsubscribe === "function") unsubscribe();
+          signal.removeEventListener("abort", abort);
+        };
+
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
+      },
+      cancel() {
+        cleanup();
       },
     });
 
@@ -493,7 +500,7 @@ export function registerDebugUiRoutes({
     const topCollection = (await fileHandler.loadJson(topCollectionPath, true)) as Record<string, any>;
     const manifestsCollection = (await fileHandler.loadJson(manifestsCollectionPath, true)) as Record<string, any>;
     const topicsCollection = (await fileHandler.loadJson(topicsCollectionPath, true)) as Record<string, any>;
-    const baseUrl = config.server?.url || new URL(ctx.req.url).origin;
+    const baseUrl = (typeof config.server === "string" ? config.server : config.server?.url) || new URL(ctx.req.url).origin;
     const topicItems = Array.isArray(topicsCollection?.items) ? topicsCollection.items : [];
     const registry = await fileHandler.loadJson(join(projectRoot, buildDir, "meta", "resources.json"), true);
     const registryById = new Map(Object.entries(registry).map(([slug, item]: [string, any]) => [item.id, slug]));
@@ -557,10 +564,10 @@ export function registerDebugUiRoutes({
     const editable = (await fileHandler.loadJson(editablePath, true)) as Record<string, string>;
     const slugsConfig = config.slugs as Record<string, SlugConfig> | undefined;
 
-    const rawSlug = decodeURIComponent((ctx.req.path.split("/_debug/api/resource/")[1] || "").split("?")[0] || "");
-    const slug = trimSlashes(rawSlug).replace(/\/(manifest|collection)\.json$/i, "");
-    if (!slug) {
-      return ctx.json({ error: "Missing slug" }, 400);
+    const rawSlug = withNull(() => decodeURIComponent(ctx.req.path.slice("/_debug/api/resource/".length)));
+    const slug = rawSlug && trimSlashes(rawSlug).replace(/\/(manifest|collection)\.json$/i, "");
+    if (!slug || !isSafeOutputPath(slug)) {
+      return ctx.json({ error: "Invalid resource slug" }, 400);
     }
 
     const manifestPath = join(projectRoot, buildDir, slug, "manifest.json");
@@ -620,7 +627,7 @@ export function registerDebugUiRoutes({
     if (!type && resource?.type && (resource.type === "Manifest" || resource.type === "Collection")) {
       type = resource.type;
     }
-    const baseUrl = config.server?.url || new URL(ctx.req.url).origin;
+    const baseUrl = (typeof config.server === "string" ? config.server : config.server?.url) || new URL(ctx.req.url).origin;
 
     const localJsonPath = filePath ? `/${slug}/${type === "Manifest" ? "manifest.json" : "collection.json"}` : null;
     const localJsonUrl = localJsonPath ? toAbsoluteUrl(baseUrl, localJsonPath) : null;
@@ -684,7 +691,9 @@ export function registerDebugUiRoutes({
   });
 
   app.get("/_debug/api/trace", async (ctx) => {
-    return ctx.json(getTraceJson ? getTraceJson() : {});
+    return new Response(JSON.stringify(getTraceJson?.() ?? {}), {
+      headers: { "Content-Type": "application/json" },
+    });
   });
 
   app.get("/_debug/api/metadata-analysis", async (ctx) => {
@@ -705,6 +714,8 @@ export function registerDebugUiRoutes({
   });
 
   app.post("/_debug/api/metadata-analysis/create-collection", async (ctx) => {
+    const workspace = resolveIiifConfigWorkspace(await getCurrentConfigMode(getConfigMode), projectRoot);
+    if (!workspace.writable) return ctx.json({ error: workspace.reason }, 409);
     const config = await getConfig();
     const { buildDir } = getActivePaths();
     const metadataAnalysisPath = join(projectRoot, buildDir, "meta", "metadata-analysis.json");
@@ -1476,6 +1487,9 @@ export function registerDebugUiRoutes({
       return ctx.json({ error: '"thumbnail" is required' }, 400);
     }
     const topicSlug = slug(topic) || normalizeLabelValue(topic);
+    if (![topicType, topicSlug].every((value) => isSafeOutputPath(value) && !value.includes("/"))) {
+      return ctx.json({ error: "Invalid topic type or slug" }, 400);
+    }
     const topicPath = join(projectRoot, "content", "topics", topicType, `${topicSlug}.yaml`);
     const existing = existsSync(topicPath) ? parseYaml(await readFile(topicPath, "utf-8")) : {};
     const next = {
@@ -1520,7 +1534,7 @@ export function registerDebugUiRoutes({
     }
 
     const body = await readFile(absoluteAssetPath);
-    return ctx.body(body, 200, {
+    return ctx.body(new Uint8Array(body).buffer, 200, {
       "Content-Type": mimeTypeFor(absoluteAssetPath),
       "Cache-Control": "public, max-age=31536000, immutable",
     });

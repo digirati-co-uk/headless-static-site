@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { isSafeOutputPath } from "../output-validation.ts";
 import type { FileHandler } from "./file-handler";
 
 function normalizeSlug(slug: string) {
@@ -31,7 +32,7 @@ export async function resolveEditablePathForSlug(
   sources?: Record<string, { type: string; source: any }>
 ) {
   const slug = normalizeSlug(inputSlug);
-  if (!slug) {
+  if (!isSafeOutputPath(slug)) {
     return null;
   }
 
@@ -75,6 +76,7 @@ export async function resolveEditablePathForSlug(
     }
 
     const trimmedSlug = stripResourcePrefix(slug, typeof siteMapEntry.type === "string" ? siteMapEntry.type : null);
+    if (!isSafeOutputPath(trimmedSlug)) return null;
     return join(overridesFolder, `${trimmedSlug}.json`);
   }
 

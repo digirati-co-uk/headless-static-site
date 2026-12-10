@@ -44,7 +44,8 @@ program
   .description("Serve headless static site")
   .option("--no-build", "Build initial assets")
   .option("--no-watch", "Watch for changes")
-  .option("--scripts", "Build scripts")
+  .option("-s, --scripts <path>", "Build scripts")
+  .option("-c, --config <path>", "Path to config file")
   .action(serveCommand);
 
 program
@@ -53,6 +54,9 @@ program
   .description("Run IIIF generators")
   .option("--no-cache", "Disable caching")
   .option("--no-network-cache", "Disable network request caching")
+  .option("-s, --scripts <path>", "Build scripts")
+  .option("-c, --config <path>", "Path to config file")
+  .option("--debug", "Debug generation")
   .action(generateCommand);
 
 program
@@ -71,6 +75,8 @@ program
   //
   .command("validate")
   .description("Validate config")
+  .option("-c, --config <path>", "Path to config file")
+  .option("-o, --out <path>", "Output path")
   .action(validateCommand);
 
 program
@@ -90,4 +96,4 @@ program
   .option("--check-remote", "Check remote records hashes")
   .action(searchIndexCommand);
 
-program.parse(argv);
+await program.parseAsync(argv);

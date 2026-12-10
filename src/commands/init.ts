@@ -49,9 +49,9 @@ stores:
 slugs:
   iiif-cookbook-slug:
     type: Manifest
-    prefix: https://iiif.io/api/cookbook/
-    pattern: /recipe/:name/manifest.json
-    slugTemplate: manifests/:name
+    domain: iiif.io
+    prefix: /api/cookbook/recipe/
+    suffix: /manifest.json
     examples:
       - https://iiif.io/api/cookbook/recipe/0001-mvm-image/manifest.json
 `

@@ -114,7 +114,7 @@ export function iiifPlugin(options: IiifVitePluginOptions = {}): Plugin {
       const previewPort = previewServer.config.preview?.port || 4173;
       const previewUrl = runtime.resolveServerUrl(previewHost, previewPort, 4173);
       await runtime.setConfigServerUrl(previewUrl);
-      await runtime.mountHonoMiddleware(previewServer.middlewares as any);
+      await runtime.mountHonoMiddleware(previewServer.middlewares as any, false);
       console.log(`${chalk.green`✓`} IIIF preview middleware mounted at ${runtime.basePath}`);
     },
 

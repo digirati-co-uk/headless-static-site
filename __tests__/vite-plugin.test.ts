@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-const cachedBuildMock = vi.fn(async () => ({
+const cachedBuildMock = vi.fn(async (_options: { dev?: boolean; cache?: boolean; emit?: boolean }) => ({
   buildConfig: {
     buildDir: ".iiif/build",
   },
 }));
-const requestMock = vi.fn(async () => new Response(null));
+const requestMock = vi.fn(async (_path: string) => new Response(null));
 const emitterListeners = new Map<string, Set<(payload: any) => void>>();
 const emitterMock = {
   emit(event: string, payload?: any) {
@@ -59,8 +59,13 @@ const createServerMock = vi.fn(async (_config: any, serverOptions: any = {}) => 
 });
 
 vi.mock("../src/create-server", () => ({
-  createServer: (...args: any[]) => createServerMock(...args),
+  createServer: (...args: Parameters<typeof createServerMock>) => createServerMock(...args),
 }));
+
+// Vite supports both function hooks and hooks with ordering metadata.
+function hookHandler<T>(hook: T | { handler: T } | undefined): T | undefined {
+  return typeof hook === "object" && hook !== null && "handler" in hook ? hook.handler : hook;
+}
 
 describe("vite plugin lifecycle", () => {
   let runtimeRoot = "";
@@ -100,12 +105,12 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "build",
       mode: "production",
     } as any);
 
-    await plugin.buildStart?.call({} as any);
+    await hookHandler(plugin.buildStart)?.call({} as any, {} as any);
 
     expect(createServerMock).toHaveBeenCalledTimes(1);
     expect(createServerMock.mock.calls[0]?.[1]).toMatchObject({ fetch: outgoingFetch });
@@ -120,26 +125,30 @@ describe("vite plugin lifecycle", () => {
     const { iiifPlugin } = await import("../src/vite-plugin");
     const successPlugin = iiifPlugin({
       enabled: true,
-      onBuild: async (event) => events.push(event),
+      onBuild: async (event) => {
+        events.push(event);
+      },
       config: {
         stores: {
           remote: { type: "iiif-remote", url: "https://example.org/manifest.json" },
         },
       },
     });
-    await successPlugin.configResolved?.({ command: "build", mode: "production", root: testDir } as any);
-    await successPlugin.buildStart?.call({} as any);
+    await hookHandler(successPlugin.configResolved)?.({ command: "build", mode: "production", root: testDir } as any);
+    await hookHandler(successPlugin.buildStart)?.call({} as any, {} as any);
     expect(events.map((event) => event.type)).toEqual(["start", "success"]);
 
     events.length = 0;
     await writeFile(join(testDir, "missing.yml"), "stores:\n  local:\n    type: iiif-json\n    path: missing\n");
     const skippedPlugin = iiifPlugin({
       enabled: true,
-      onBuild: (event) => events.push(event),
+      onBuild: (event) => {
+        events.push(event);
+      },
       configFile: "missing.yml",
     });
-    await skippedPlugin.configResolved?.({ command: "build", mode: "production", root: testDir } as any);
-    await skippedPlugin.buildStart?.call({} as any);
+    await hookHandler(skippedPlugin.configResolved)?.({ command: "build", mode: "production", root: testDir } as any);
+    await hookHandler(skippedPlugin.buildStart)?.call({} as any, {} as any);
     expect(events.map((event) => event.type)).toEqual(["skipped"]);
     expect(events[0].reason).toBe("no-buildable-stores");
   });
@@ -159,7 +168,7 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "build",
       mode: "production",
       root: runtimeRoot,
@@ -168,7 +177,7 @@ describe("vite plugin lifecycle", () => {
       },
     } as any);
 
-    await plugin.buildStart?.call({} as any);
+    await hookHandler(plugin.buildStart)?.call({} as any, {} as any);
 
     const configured = createServerMock.mock.calls.at(-1)?.[0] as any;
     expect(configured.server?.url).toBe("https://iiif.example.org/iiif");
@@ -198,7 +207,7 @@ describe("vite plugin lifecycle", () => {
         },
       });
 
-      await plugin.configResolved?.({
+      await hookHandler(plugin.configResolved)?.({
         command: "build",
         mode: "production",
         root: runtimeRoot,
@@ -207,7 +216,7 @@ describe("vite plugin lifecycle", () => {
         },
       } as any);
 
-      await plugin.buildStart?.call({} as any);
+      await hookHandler(plugin.buildStart)?.call({} as any, {} as any);
 
       const configured = createServerMock.mock.calls.at(-1)?.[0] as any;
       expect(configured.server?.url).toBe("https://my-site.vercel.app/iiif");
@@ -239,12 +248,12 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "serve",
       mode: "development",
     } as any);
 
-    await plugin.buildStart?.call({} as any);
+    await hookHandler(plugin.buildStart)?.call({} as any, {} as any);
 
     expect(createServerMock).not.toHaveBeenCalled();
     expect(cachedBuildMock).not.toHaveBeenCalled();
@@ -264,12 +273,12 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "build",
       mode: "test",
     } as any);
 
-    await plugin.buildStart?.call({} as any);
+    await hookHandler(plugin.buildStart)?.call({} as any, {} as any);
 
     expect(createServerMock).not.toHaveBeenCalled();
     expect(cachedBuildMock).not.toHaveBeenCalled();
@@ -289,7 +298,7 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "serve",
       mode: "production",
       root: runtimeRoot,
@@ -299,7 +308,7 @@ describe("vite plugin lifecycle", () => {
     } as any);
 
     const use = vi.fn();
-    await plugin.configurePreviewServer?.({
+    await hookHandler(plugin.configurePreviewServer)?.({
       config: {
         preview: {
           host: "127.0.0.1",
@@ -358,7 +367,7 @@ describe("vite plugin lifecycle", () => {
     } as any;
 
     try {
-      await plugin.configureServer?.(devServer);
+      await hookHandler(plugin.configureServer)?.(devServer);
       await vi.waitFor(() => expect(cachedBuildMock).toHaveBeenCalledTimes(1));
       devServer.printUrls();
       expect(logSpy).toHaveBeenCalledWith("  ➜  Local:   http://localhost:5173/");
@@ -385,7 +394,7 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "serve",
       mode: "development",
       root: runtimeRoot,
@@ -395,7 +404,7 @@ describe("vite plugin lifecycle", () => {
     } as any);
 
     const wsSend = vi.fn();
-    await plugin.configureServer?.({
+    await hookHandler(plugin.configureServer)?.({
       config: {
         server: {
           host: "localhost",
@@ -436,7 +445,7 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "serve",
       mode: "development",
       root: runtimeRoot,
@@ -445,7 +454,7 @@ describe("vite plugin lifecycle", () => {
       },
     } as any);
 
-    let listeningCallback: (() => void) | null = null;
+    const callbacks = new Map<string, () => void>();
     const httpServer = {
       listening: false,
       address: vi.fn(() => ({
@@ -453,13 +462,11 @@ describe("vite plugin lifecycle", () => {
         port: 5199,
       })),
       once: vi.fn((event: string, callback: () => void) => {
-        if (event === "listening") {
-          listeningCallback = callback;
-        }
+        callbacks.set(event, callback);
       }),
     };
 
-    await plugin.configureServer?.({
+    await hookHandler(plugin.configureServer)?.({
       config: {
         server: {
           host: "localhost",
@@ -478,10 +485,11 @@ describe("vite plugin lifecycle", () => {
     await vi.waitFor(() => {
       expect(cachedBuildMock).toHaveBeenCalledTimes(1);
     });
-    expect(listeningCallback).toBeTruthy();
+    const listening = callbacks.get("listening");
+    expect(listening).toBeDefined();
 
     httpServer.listening = true;
-    listeningCallback?.();
+    listening?.();
 
     await vi.waitFor(() => {
       expect(cachedBuildMock).toHaveBeenCalledTimes(2);
@@ -512,7 +520,7 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "build",
       mode: "production",
       root: testDir,
@@ -521,7 +529,7 @@ describe("vite plugin lifecycle", () => {
       },
     } as any);
 
-    await plugin.closeBundle?.call({} as any);
+    await hookHandler(plugin.closeBundle)?.call({} as any);
 
     const copiedCollection = join(outDir, "iiif", "collection.json");
     const copiedSitemap = join(outDir, "iiif", "meta", "sitemap.json");
@@ -553,7 +561,7 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "build",
       mode: "production",
       root: testDir,
@@ -562,7 +570,7 @@ describe("vite plugin lifecycle", () => {
       },
     } as any);
 
-    await plugin.closeBundle?.call({} as any);
+    await hookHandler(plugin.closeBundle)?.call({} as any);
 
     const copiedCollection = join(outDir, "iiif", "collection.json");
     expect(existsSync(copiedCollection)).toBe(true);
@@ -579,7 +587,7 @@ describe("vite plugin lifecycle", () => {
       folder: "./overrides",
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "serve",
       mode: "development",
       root: runtimeRoot,
@@ -589,7 +597,7 @@ describe("vite plugin lifecycle", () => {
     } as any);
 
     const use = vi.fn();
-    await plugin.configureServer?.({
+    await hookHandler(plugin.configureServer)?.({
       config: {
         server: {
           host: "localhost",
@@ -620,8 +628,8 @@ describe("vite plugin lifecycle", () => {
 
     const { iiifPlugin } = await import("../src/vite-plugin");
     const plugin = iiifPlugin({ enabled: true, configFile: "custom.yml" });
-    await plugin.configResolved?.({ command: "build", mode: "production", root: testDir } as any);
-    await plugin.buildStart?.call({} as any);
+    await hookHandler(plugin.configResolved)?.({ command: "build", mode: "production", root: testDir } as any);
+    await hookHandler(plugin.buildStart)?.call({} as any, {} as any);
 
     expect(createServerMock.mock.calls.at(-1)?.[0].stores.local.path).toBe("./content");
     expect(createServerMock.mock.calls.at(-1)?.[1].projectRoot).toBe(testDir);
@@ -660,7 +668,7 @@ describe("vite plugin lifecycle", () => {
       },
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "serve",
       mode: "development",
       root: testDir,
@@ -669,7 +677,7 @@ describe("vite plugin lifecycle", () => {
       },
     } as any);
 
-    await plugin.configureServer?.({
+    await hookHandler(plugin.configureServer)?.({
       config: {
         server: {
           host: "localhost",
@@ -702,7 +710,7 @@ describe("vite plugin lifecycle", () => {
       save: true,
     });
 
-    await plugin.configResolved?.({
+    await hookHandler(plugin.configResolved)?.({
       command: "serve",
       mode: "development",
       root: runtimeRoot,
@@ -712,7 +720,7 @@ describe("vite plugin lifecycle", () => {
     } as any);
 
     await expect(
-      plugin.configureServer?.({
+      hookHandler(plugin.configureServer)?.({
         config: {
           server: {
             host: "localhost",
@@ -746,7 +754,7 @@ describe("vite plugin lifecycle", () => {
         collection,
       });
 
-      await plugin.configResolved?.({
+      await hookHandler(plugin.configResolved)?.({
         command: "serve",
         mode: "development",
         root: testDir,
@@ -755,7 +763,7 @@ describe("vite plugin lifecycle", () => {
         },
       } as any);
 
-      await plugin.configureServer?.({
+      await hookHandler(plugin.configureServer)?.({
         config: {
           server: {
             host: "localhost",

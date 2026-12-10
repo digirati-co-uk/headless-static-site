@@ -77,7 +77,7 @@ export function getMetaThumbnailId(meta: any): string | null {
 }
 
 export function getCollectionItems(resource: any): CollectionItem[] {
-  const items = Array.isArray(resource?.items) ? resource.items : [];
+  const items: any[] = Array.isArray(resource?.items) ? resource.items : [];
   return items
     .map((item: any) => {
       const slug = item?.["hss:slug"];

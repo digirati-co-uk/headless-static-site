@@ -1,6 +1,9 @@
 import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream } from "node:stream/web";
 import chalk from "chalk";
 import objectHash from "object-hash";
 import { version } from "../../package.json";
@@ -190,8 +193,8 @@ function normalizeShorthandConfig(
   let shorthand: ShorthandResolution | null = null;
   if (usesShorthand) {
     // In default mode, drop the implicit local "default" json store to avoid duplicate content stores.
-    if (configSource.mode === "default") {
-      nextConfig.stores = {};
+    if (configSource.usesDefaultStore) {
+      delete nextConfig.stores.default;
     }
 
     const overrides = options.folder || "./content";
@@ -317,6 +320,7 @@ export function createIiifRuntime(
   let server: Awaited<ReturnType<typeof createServer>> | null = null;
   let resolvedRoot: string | null = null;
   let lastIiifBuildDir: string | null = null;
+  let productionBuildSkipped = false;
   let resolvedConfig: Awaited<ReturnType<typeof resolveConfigSource>> | null = null;
   let resolvedShorthand: ShorthandResolution | null = null;
   let onboardingInfo: RuntimeOnboardingInfo = {
@@ -368,6 +372,7 @@ export function createIiifRuntime(
     const loadedConfigSource = await resolveConfigSource(configFile, resolvedRoot || process.cwd());
     const mergedInlineConfigSource: ResolvedConfigSource = {
       ...loadedConfigSource,
+      usesDefaultStore: loadedConfigSource.usesDefaultStore && !Object.hasOwn(customConfig?.stores || {}, "default"),
       config: customConfig
         ? mergeIiifConfig(loadedConfigSource.config, customConfig as IIIFRC)
         : loadedConfigSource.config,
@@ -417,7 +422,7 @@ export function createIiifRuntime(
     return resolvedConfig;
   }
 
-  async function ensureServer() {
+  async function ensureServer(preferDevBuild = true) {
     if (server) {
       return server;
     }
@@ -436,6 +441,7 @@ export function createIiifRuntime(
       },
       onboarding: onboardingInfo,
       projectRoot: resolvedRoot || process.cwd(),
+      preferDevBuild,
       onBuild: lifecycle.onBuild,
     });
     return server;
@@ -473,8 +479,8 @@ export function createIiifRuntime(
     resolvedRoot = rootPath || null;
   }
 
-  async function mountHonoMiddleware(middleware: MiddlewareContainer) {
-    const serverInstance = await ensureServer();
+  async function mountHonoMiddleware(middleware: MiddlewareContainer, preferDevBuild = true) {
+    const serverInstance = await ensureServer(preferDevBuild);
     middleware.use(basePath, async (req, res, next) => {
       const honoApp = serverInstance._extra.app;
 
@@ -482,6 +488,9 @@ export function createIiifRuntime(
         return next();
       }
 
+      const controller = new AbortController();
+      const disconnect = () => controller.abort();
+      res.once("close", disconnect);
       try {
         const protocol = (req.socket as any)?.encrypted ? "https" : "http";
         const hostname = req.headers.host || "localhost";
@@ -504,6 +513,7 @@ export function createIiifRuntime(
           method: req.method || "GET",
           headers,
           body,
+          signal: controller.signal,
         });
 
         const response = await honoApp.fetch(request);
@@ -512,16 +522,24 @@ export function createIiifRuntime(
           res.setHeader(key, value);
         });
         if (response.body) {
-          const arrayBuffer = await response.arrayBuffer();
-          res.end(Buffer.from(arrayBuffer));
+          await pipeline(Readable.fromWeb(response.body as ReadableStream<Uint8Array>), res, {
+            signal: controller.signal,
+          });
           return;
         }
         res.end();
       } catch (error) {
+        if (controller.signal.aborted) return;
         console.error("Error in Hono middleware:", error);
+        if (res.headersSent) {
+          res.destroy();
+          return;
+        }
         res.statusCode = 500;
         res.setHeader("Content-Type", "application/json");
         res.end(JSON.stringify({ error: "Internal Server Error" }));
+      } finally {
+        res.off("close", disconnect);
       }
     });
   }
@@ -620,7 +638,8 @@ export function createIiifRuntime(
     if (buildServerUrl) {
       await setConfigServerUrl(buildServerUrl);
     }
-    if (!hasBuildableStores(configSource.config)) {
+    productionBuildSkipped = !hasBuildableStores(configSource.config);
+    if (productionBuildSkipped) {
       logger?.warn?.(`${chalk.green`✓`}  Skipping iiif build (no buildable stores found)`);
       await lifecycle.onBuild?.({
         type: "skipped",
@@ -646,6 +665,9 @@ export function createIiifRuntime(
       return { copied: false, reason: "disabled" as const };
     }
 
+    if (productionBuildSkipped && !iiifBuildDir) {
+      return { copied: false, reason: "no-buildable-stores" as const };
+    }
     const sourceDir = iiifBuildDir ? toAbsolutePath(iiifBuildDir) : lastIiifBuildDir || toAbsolutePath(".iiif/build");
     if (!existsSync(sourceDir)) {
       logger?.warn?.(`${chalk.bold.white`IIIF`}: Skipping IIIF artifact copy, source missing: ${sourceDir}`);
@@ -684,8 +706,13 @@ export function createIiifRuntime(
 
       await ensureCacheDirectoryInvalidation(true, logger);
       if (!didStartDevBuild) {
-        await runQueuedDevBuild();
         didStartDevBuild = true;
+        try {
+          await runQueuedDevBuild();
+        } catch (error) {
+          didStartDevBuild = false;
+          throw error;
+        }
       }
 
       if (!didStartWatch) {

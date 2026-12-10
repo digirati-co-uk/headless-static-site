@@ -10,7 +10,7 @@ const cachedBuildMock = vi.fn(async () => ({
     buildDir: ".iiif/build",
   },
 }));
-const requestMock = vi.fn(async () => new Response(null));
+const requestMock = vi.fn(async (_path: string) => new Response(null));
 const emitterListeners = new Map<string, Set<(payload: any) => void>>();
 const emitterMock = {
   emit(event: string, payload?: any) {
@@ -29,7 +29,7 @@ const emitterMock = {
     emitterListeners.get(event)?.add(listener);
   }),
 };
-const createServerMock = vi.fn(async () => ({
+const createServerMock = vi.fn(async (..._args: Parameters<typeof import("../src/create-server").createServer>) => ({
   _extra: {
     cachedBuild: cachedBuildMock,
     app: { fetch: vi.fn(async () => new Response(null)) },
@@ -39,7 +39,7 @@ const createServerMock = vi.fn(async () => ({
 }));
 
 vi.mock("../src/create-server", () => ({
-  createServer: (...args: any[]) => createServerMock(...args),
+  createServer: (...args: Parameters<typeof createServerMock>) => createServerMock(...args),
 }));
 
 const TOOLBAR_APP_ID = "iiif-hss-control-center";

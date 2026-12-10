@@ -343,6 +343,7 @@ describe("debug UI routes", () => {
   });
 
   test("creates extract-topics config from metadata endpoint and triggers full rebuild", async () => {
+    await mkdir(join(testDir, "iiif-config"), { recursive: true });
     const server = await createServer({
       server: { url: "http://localhost:7111" },
       stores: {
@@ -351,7 +352,9 @@ describe("debug UI routes", () => {
           path: "./content",
         },
       },
-    });
+    },
+      { configSource: { mode: "folder", defaultScriptsPath: "./iiif-config/scripts", watchPaths: [] } }
+    );
 
     const createResponse = await server.request("/_debug/api/metadata-analysis/create-collection", {
       method: "POST",
@@ -416,7 +419,9 @@ describe("debug UI routes", () => {
           path: "./content",
         },
       },
-    });
+    },
+      { configSource: { mode: "folder", defaultScriptsPath: "./iiif-config/scripts", watchPaths: [] } }
+    );
 
     const response = await server.request("/_debug/api/metadata-analysis/create-collection", {
       method: "POST",

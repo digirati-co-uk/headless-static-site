@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,7 +51,8 @@ test("publishes fresh dev output, preserves the last successful response on fail
     await rm(join(root, "content/b.json"));
     const second = await run();
     expect(second.dev.writes.skipped).toBeGreaterThan(0);
-    await validateBuildOutput(second.result.directory!, { sha256: true });
+    assert.equal(second.result.status, "complete");
+    await validateBuildOutput(second.result.directory, { sha256: true });
     const current = await featured();
     expect(current.items[0].items[0].label.en).toEqual(["Changed"]);
     expect((await server.request("/manifests/b/manifest.json")).status).toBe(404);
@@ -196,6 +198,48 @@ test("the file handler does not serve old JSON or bytes after a write", async ()
     expect(JSON.parse((await files.readFile("object.json")).toString())).toEqual({ value: "raw" });
     expect(await files.loadJson("object.json")).toEqual({ value: "raw" });
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("integration middleware streams build events and releases disconnected subscribers", async () => {
+  const { createServer: createHttpServer } = await import("node:http");
+  const { createIiifRuntime } = await import("../../src/integrations/shared-iiif-runtime.ts");
+  const root = await mkdtemp(join(tmpdir(), "hss-sse-"));
+  const runtime = createIiifRuntime({ source: "vite", config: { stores: {} } });
+  runtime.setRoot(root);
+  const http = createHttpServer();
+  const request = new AbortController();
+  try {
+    await runtime.mountHonoMiddleware({
+      use(_path, handler) {
+        http.on("request", (incoming, response) => {
+          void handler(incoming, response, () => response.end());
+        });
+      },
+    });
+    await new Promise<void>((resolve, reject) => {
+      http.once("error", reject);
+      http.listen(0, "127.0.0.1", resolve);
+    });
+    const address = http.address();
+    assert(address && typeof address === "object");
+    const response = await fetch(`http://127.0.0.1:${address.port}/_debug/api/build-events`, {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(2_000)]),
+    });
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain("event: build");
+    const server = await runtime.ensureServer();
+    const listeners = () => server._extra.emitter.all.get("build-progress")?.length || 0;
+    expect(listeners()).toBe(1);
+    request.abort();
+    await vi.waitFor(() => expect(listeners()).toBe(0));
+  } finally {
+    request.abort();
+    http.closeAllConnections();
+    if (http.listening) await new Promise<void>((resolve) => http.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -42,11 +42,12 @@ export function create(
 
   let cache: Record<string, any> = {};
 
+  let socket: WebSocket | undefined;
   if (options.ws) {
     const wsUrl = new URL(rootUrl);
     wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:";
     wsUrl.pathname = `${wsUrl.pathname.replace(/\/+$/, "")}/ws`;
-    const ws = new WebSocket(wsUrl.toString());
+    const ws = socket = new WebSocket(wsUrl.toString());
     ws.onopen = () => ws.send("ping");
     ws.onmessage = (event) => {
       if (event.data === "file-refresh") {
@@ -64,12 +65,13 @@ export function create(
     cache = {};
   };
 
-  const cachedGet = async <T>(targetUrl: string): Promise<T> => {
+  const cachedGet = async <T>(targetUrl: string, missing?: T): Promise<T> => {
     if (cache[targetUrl]) {
       return cache[targetUrl];
     }
     const currentCache = cache;
     const res = await fetch(targetUrl);
+    if (res.status === 404 && missing !== undefined) return missing;
     if (!res.ok) {
       throw new Error(`Failed to load ${targetUrl}: ${res.status}`);
     }
@@ -83,7 +85,7 @@ export function create(
   const getManifests = () => cachedGet<any>(endpoints.manifests);
   const getTop = () => cachedGet<any>(endpoints.top);
   const getEditable = () => cachedGet<Record<string, string>>(endpoints.editable);
-  const getOverrides = () => cachedGet<Record<string, string>>(endpoints.overrides);
+  const getOverrides = () => cachedGet<Record<string, string>>(endpoints.overrides, {});
   const getSitemap = () =>
     cachedGet<
       Record<
@@ -169,6 +171,7 @@ export function create(
   }
 
   return {
+    close: () => socket?.close(),
     endpoints,
     clearCache,
     getSlugs,
