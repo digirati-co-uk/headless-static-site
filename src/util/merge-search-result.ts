@@ -4,11 +4,14 @@ export function mergeSearchResult(a: Partial<SearchRecordReturn>, b: Partial<Sea
   a.remoteRecords = a.remoteRecords || {};
 
   for (const index of Object.keys(b.remoteRecords || {})) {
-    a.remoteRecords[index] = a.remoteRecords[index] || [];
+    if (!Object.hasOwn(a.remoteRecords, index)) {
+      Object.defineProperty(a.remoteRecords, index, { value: [], writable: true, enumerable: true, configurable: true });
+    }
     const remoteRecords = b.remoteRecords?.[index] || [];
     for (const remoteRecord of remoteRecords) {
       const found = a.remoteRecords[index].findIndex((record) => {
-        return record.recordId === remoteRecord.recordId || record.url === remoteRecord.url;
+        return (remoteRecord.recordId !== undefined && record.recordId === remoteRecord.recordId) ||
+          record.url === remoteRecord.url;
       });
 
       if (found === -1) {

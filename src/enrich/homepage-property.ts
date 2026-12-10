@@ -1,36 +1,29 @@
 import type { Enrichment } from "../util/enrich";
 
+export const homepagePropertyId = "homepage-property";
+export const homepageCacheKey = "generatedHomepage";
+
 export const homepageProperty: Enrichment = {
-  id: "homepage-property",
+  id: homepagePropertyId,
   name: "Homepage property",
   types: ["Manifest"],
   async invalidate(resource, api) {
-    if (resource.id && resource.type === "Manifest") {
-      const homepage = `${api.config.server?.url}/${resource.slug}`;
-      const existingHomepage = api.resource.homepage.find((h: any) => h.id === homepage);
-      return !existingHomepage;
-    }
-
-    return true;
+    const homepage = api.build.configUrl && `${api.build.configUrl}/${resource.slug}`;
+    if (!homepage) return false;
+    const caches = await api.caches.value;
+    return caches[homepageCacheKey] !== homepage ||
+      !api.resource?.homepage?.some((entry: { id: string }) => entry.id === homepage);
   },
   async handler(resource, api) {
-    if (resource.id) {
-      const found = api.builder.vault.get(resource.id);
-      if (!found || found.type !== "Manifest") {
-        return {};
-      }
+    if (!api.build.configUrl) return {};
+    const homepage = `${api.build.configUrl}/${resource.slug}`;
+    const manifest = api.builder.vault.get(resource.id);
+    if (!manifest || manifest.type !== "Manifest") return {};
 
-      api.builder.editManifest(resource.id, (m: any) => {
-        if (m.entity.homepage) {
-          m.setHomepage({
-            id: `${api.config.server?.url}/${resource.slug}`,
-          });
-        }
-      });
-
-      return { didChange: true };
+    const didChange = !manifest.homepage?.some((entry: { id: string }) => entry.id === homepage);
+    if (didChange) {
+      api.builder.editManifest(resource.id, (builder) => builder.setHomepage({ id: homepage, type: "Text", format: "text/html" }));
     }
-
-    return {};
+    return { didChange, caches: { [homepageCacheKey]: homepage } };
   },
 };

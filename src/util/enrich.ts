@@ -14,9 +14,15 @@ export interface EnrichmentHandlerApi {
   caches: LazyValue<Record<string, any>>;
   searchRecord: LazyValue<Record<string, any>>;
   config: IIIFRC;
+  build: BuildConfig;
+  /** The enclosing resource for canvas handlers. */
+  parentResource?: ActiveResourceJson;
+  parentResourceFiles?: ResourceFilesApi;
+  parent?: any;
   builder: IIIFBuilder;
   resource: any;
   files: string;
+  filesDir: string;
   requestCache: ReturnType<typeof createStoreRequestCache>;
   fileHandler: FileHandler;
   resourceFiles: ResourceFilesApi;
@@ -25,10 +31,16 @@ export interface EnrichmentHandlerApi {
 
 interface EnrichmentInvalidateApi {
   config: IIIFRC;
+  build: BuildConfig;
+  parentResource?: ActiveResourceJson;
+  parentResourceFiles?: ResourceFilesApi;
+  parent?: any;
+  fetch: typeof globalThis.fetch;
   resource: any;
   caches: LazyValue<Record<string, any>>;
   fileHandler: FileHandler;
   files: string;
+  filesDir: string;
   resourceFiles: ResourceFilesApi;
 }
 

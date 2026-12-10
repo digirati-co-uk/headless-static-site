@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { cwd } from "node:process";
+import { parse as parseYaml } from "yaml";
 import { loadJson } from "./load-json";
+import { isYamlFile } from "./read-iiif-file.ts";
 
 export function createFiletypeCache(cacheFile: string) {
   let loaded: Promise<void> | undefined;
@@ -36,13 +38,15 @@ export function createFiletypeCache(cacheFile: string) {
         }
 
         const jsonPath = isAbsolute(filePath) ? filePath : join(cwd(), filePath);
-        let jsonResource = await loadJson(jsonPath, true);
+        let jsonResource = isYamlFile(jsonPath)
+          ? parseYaml(await fs.promises.readFile(jsonPath, "utf-8"))
+          : await loadJson(jsonPath, true);
 
-        if (jsonResource.default) {
+        if (jsonResource?.default) {
           jsonResource = jsonResource.default;
         }
 
-        let type = jsonResource.type || jsonResource["@type"];
+        let type = jsonResource?.type || jsonResource?.["@type"];
 
         switch (type) {
           case "sc:Manifest":

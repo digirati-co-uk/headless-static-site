@@ -3,8 +3,7 @@ import { emitSearch } from "../../src/commands/build-steps/7-emit-search.ts";
 import type { SearchIndexes } from "../../src/util/extract.ts";
 import type { BuildConfig } from "../../src/commands/build.ts";
 
-test("reprojects resource rows into every index while retaining canvas rows and topic facets", async () => {
-  const old = { id: "shared", label: "Before" };
+test("projects resource rows into every index while retaining canvas rows and topic facets", async () => {
   const canvas = { id: "shared", label: "Canvas" };
   const indexes = Object.fromEntries(
     ["one", "two"].map((indexName) => [
@@ -14,7 +13,7 @@ test("reprojects resource rows into every index while retaining canvas rows and 
         schema: { fields: [] },
         keys: ["id", "featured"],
         allIndices: true,
-        records: [old, canvas],
+        records: [canvas],
         remoteRecords: {},
       },
     ])
@@ -26,7 +25,6 @@ test("reprojects resource rows into every index while retaining canvas rows and 
         {
           search: { indexes: ["one", "two"], record: { id: "shared", featured: true } },
           indices: { subject: ["Art"] },
-          indexedRecords: [old],
         },
       ],
     ]),

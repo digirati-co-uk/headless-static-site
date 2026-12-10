@@ -1,11 +1,10 @@
 import fs from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import { Vault } from "@iiif/helpers";
 import type { Manifest } from "@iiif/presentation-3";
-import { copy, pathExists } from "fs-extra/esm";
-import { isEmpty } from "../util/is-empty";
 import type { NetworkConfig } from "../util/network.ts";
 import type { SlugConfig } from "../util/slug-engine.ts";
+import { remoteDocumentKey } from "../util/store-request-cache.ts";
 import {
   type ParsedResource,
   type ProtoResourceDirectory,
@@ -13,6 +12,7 @@ import {
   type StoreApi,
   createProtoDirectory,
 } from "../util/store";
+import { copyResourceSidecars, getKey as getLocalResourceKey } from "./iiif-json.ts";
 import {
   createDiscoveryBudget,
   discoverCollectionChildren,
@@ -124,7 +124,8 @@ async function parseRemote(
         path: store.url,
         storeId: api.storeId,
         source,
-        saveToDisk: store.saveManifests || false,
+        saveToDisk: source.type === "disk" || Boolean(store.saveManifests),
+        sourceCacheKey: source.type === "remote" ? remoteDocumentKey(store.url, collection) : undefined,
         inputKey: store.inputKeys?.[store.url],
       },
     ];
@@ -140,6 +141,7 @@ async function parseRemote(
       path: store.url,
       storeId: api.storeId,
       saveToDisk: store.saveManifests || false,
+      sourceCacheKey: remoteDocumentKey(store.url, collection),
       source: { type: "remote", url: store.url, overrides: store.overrides },
       inputKey: store.inputKeys?.[store.url],
     },
@@ -176,21 +178,16 @@ export const IIIFRemoteStore: Store<IIIFRemoteStore> = {
     });
   },
   async invalidate(store: IIIFRemoteStore, resource: ParsedResource, caches: ProtoResourceDirectory["caches.json"]) {
-    if (!caches.load && !caches.urls) {
+    if (!caches.load) {
       return true;
     }
 
     if (resource.source.type === "disk") {
-      const file = await fs.promises.stat(resource.source.path);
-      const key = `${file.mtime}-${file.ctime}-${file.size}`;
+      const key = await getLocalResourceKey({ subFiles: true }, { ...resource, path: resource.source.path });
       return key !== caches.load;
     }
 
-    if (caches.urls && resource.source.type === "remote" && resource.source.url) {
-      return !caches.urls.includes(resource.source.url);
-    }
-
-    return true;
+    return caches.load !== resource.sourceCacheKey;
   },
   async load(store: IIIFRemoteStore, resource: ParsedResource, directory, api) {
     const files = api.files;
@@ -201,7 +198,6 @@ export const IIIFRemoteStore: Store<IIIFRemoteStore> = {
         : await api.requestCache.fetch(resource.path);
 
     const id = json.id || json["@id"];
-    const key = await api.requestCache.getKey(resource.path);
 
     if (!id) {
       throw new Error("No id found in json");
@@ -211,24 +207,12 @@ export const IIIFRemoteStore: Store<IIIFRemoteStore> = {
     const res = await vault.load<Manifest>(id, json);
 
     // Copy any sub files.
-    const caches: any = {};
+    let load: string;
     if (resource.source.type === "disk") {
-      const file = await fs.promises.stat(resource.source.path);
-      caches.load = `${file.mtime}-${file.ctime}-${file.size}`;
-
-      const pathWithoutExtension = resource.source.path.replace(".json", "");
-      const subFilesFolder = fs.existsSync(pathWithoutExtension);
-      if (subFilesFolder) {
-        if (subFilesFolder && (await pathExists(resource.slug)) && !isEmpty(resource.slug)) {
-          const destination = api.files.resolve(join(directory, "files"));
-          await copy(resource.slug, destination, { overwrite: true });
-        }
-      }
-    } else if (key) {
-      caches.urls = caches.urls || [];
-      if (!caches.urls.includes(key)) {
-        caches.urls.push(key);
-      }
+      load = await getLocalResourceKey({ subFiles: true }, { ...resource, path: resource.source.path });
+      await copyResourceSidecars(files, resource.source.path, directory);
+    } else {
+      load = resource.sourceCacheKey || remoteDocumentKey(resource.path, json);
     }
     return createProtoDirectory(
       {
@@ -245,7 +229,7 @@ export const IIIFRemoteStore: Store<IIIFRemoteStore> = {
         source: resource.source,
       },
       vault,
-      caches
+      { load }
     );
   },
 };

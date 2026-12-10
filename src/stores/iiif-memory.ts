@@ -1,6 +1,7 @@
 import { Vault } from "@iiif/helpers";
 import objectHash from "object-hash";
 import { type ParsedResource, type ProtoResourceDirectory, type Store, createProtoDirectory } from "../util/store.ts";
+import { remoteDocumentKey } from "../util/store-request-cache.ts";
 
 export type HssProgrammaticInput =
   | { resource: Record<string, any>; url?: string; inputKey?: string; saveToDisk?: boolean }
@@ -46,6 +47,7 @@ export const IIIFMemoryStore: Store<IIIFMemoryStore> = {
           ? { type: "memory", index, ...(input.url ? { upstream: input.url } : {}) }
           : { type: "remote", url: input.url },
         saveToDisk: input.saveToDisk ?? Boolean(input.resource),
+        sourceCacheKey: input.resource ? undefined : remoteDocumentKey(input.url, resource),
         inputKey: input.inputKey,
       });
     }
@@ -58,7 +60,7 @@ export const IIIFMemoryStore: Store<IIIFMemoryStore> = {
       return true;
     }
     if (resource.source.type === "remote") {
-      return !caches.urls?.includes(resource.source.url);
+      return !resource.sourceCacheKey || caches.load !== resource.sourceCacheKey;
     }
     const input = resource.source.type === "memory" ? store.inputs[resource.source.index] : undefined;
     return caches.load !== objectHash(input?.resource || null);
@@ -73,7 +75,7 @@ export const IIIFMemoryStore: Store<IIIFMemoryStore> = {
     const policy = objectHash({ inputKey: resource.inputKey ?? null, saveToDisk: Boolean(resource.saveToDisk) });
     const caches =
       resource.source.type === "remote"
-        ? { urls: [resource.source.url], policy }
+        ? { load: resource.sourceCacheKey || remoteDocumentKey(resource.source.url, json), policy }
         : { load: objectHash(input?.resource || null), policy };
     return createProtoDirectory(
       {

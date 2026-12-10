@@ -116,6 +116,7 @@ test("shared collections and cycles produce one finite ancestor path", async () 
   const make = (id: string, children: string[]): FinalCollection => ({
     id,
     type: "Collection",
+    "hss:slug": id,
     label: { en: [id] },
     items: children.map((id) => ({ id, type: "Collection", label: { en: [id] }, items: [] })),
   });
@@ -125,11 +126,22 @@ test("shared collections and cycles produce one finite ancestor path", async () 
     b: make("b", ["c"]),
     c: make("c", ["a", "featured"]),
   };
-  const api = { collections, config: { stores: {} } };
-  const paths = await featuredPartOf.configure!(api, {});
+  const manifest = {
+    id: "object", type: "Manifest" as const, "hss:slug": "object", label: { en: ["Object"] }, items: [],
+  };
+  collections.c.items.push(manifest);
+  collections.b.items.push(manifest);
+  collections.a.background = "#f00";
+  collections.b.background = "#00f";
+  const record: Record<string, any> = {};
+  const api = { collections, config: { stores: {} }, searchRecords: new Map([["object", record]]) };
+  const paths = await featuredPartOf.configure!(api, { searchRecords: true });
   for (const [slug, collection] of Object.entries(collections))
     await featuredPartOf.handler(collection, { ...api, slug }, paths);
   expect(collections.c.partOf?.map((item: any) => item.id)).toEqual(["featured", "a"]);
+  expect(record.partOf.map((item: any) => item.id)).toEqual(["featured", "a", "c"]);
+  expect(record.background).toBe("#f00");
+  expect(record.collectionSlugs).toEqual(["a", "c", "b"]);
   expect(collections.featured.partOf).toBeUndefined();
   expect(collections.a.partOf?.map((item: any) => item.id)).toEqual(["featured"]);
 });
@@ -506,4 +518,45 @@ test("featured-part-of optionally adds collection and manifest search breadcrumb
   config.collections.featured.items = ["collections/a"];
   options.searchRecords = false;
   expect((await read(await run(), `${slug}/search-record.json`)).record.partOf).toBeUndefined();
+});
+
+test("adds featured fields to the configured default index of a store-only extraction", async () => {
+  const { config, run, read } = await fixture();
+  Object.assign(config, {
+    search: { defaultIndex: "catalog" },
+    config: { "featured-part-of": { searchRecords: true } },
+  });
+  Object.assign(config.stores.local, { run: ["catalog-record"] });
+  const result = await run({
+    ...defaultBuiltIns,
+    extractions: [
+      {
+        id: "catalog-record",
+        name: "Catalog record",
+        types: ["Manifest"],
+        search: { catalog: { schema: { fields: [{ name: "slug", type: "string" }] } } },
+        invalidate: async () => true,
+        handler: async ({ slug }) => ({ search: { indexes: ["catalog"], record: { slug } } }),
+      },
+    ],
+  });
+  expect((await read(result, "meta/search/catalog.schema.json")).fields.map(({ name }: { name: string }) => name))
+    .toEqual(["slug", "partOf", "background", "collectionSlugs"]);
+  const row = await read(result, "meta/search/catalog.jsonl");
+  expect(row.collectionSlugs).toEqual(["collections/a", "collections/a/b", "collections/a/b/c", "collections/a/b/c/d"]);
+});
+
+test("validates changes from a finalizer's close hook before it can publish them", async () => {
+  const { config, run } = await fixture();
+  config.run = ["close-invalid"];
+  await expect(run({
+    ...defaultBuiltIns,
+    collectionFinalizers: [{
+      id: "close-invalid",
+      name: "Close with an invalid change",
+      configure: ({ collections }) => collections["collections/a"],
+      handler: () => {},
+      close: (collection) => { collection.id = "https://example.org/changed"; },
+    }],
+  })).rejects.toThrow(/cannot change id, type or slug/);
 });

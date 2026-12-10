@@ -71,7 +71,7 @@ import { extract } from "./build-steps/2-extract.ts";
 import { enrich } from "./build-steps/3-enrich.ts";
 import { emit } from "./build-steps/4-emit.ts";
 import { indices } from "./build-steps/5-indices.ts";
-import { generateCommand } from "./generate.ts";
+import { generate } from "./generate.ts";
 import { validateCommand } from "./validate.ts";
 
 export type BuildOptions = {
@@ -521,7 +521,10 @@ async function buildInternal(
   };
 
   if (buildConfig.options.generate) {
-    await generateCommand({ ...buildConfig.options, fetch: buildConfig.fetch });
+    await generate(
+      { ...buildConfig.options, scripts: buildConfig.resolvedScriptsPath, fetch: buildConfig.fetch },
+      buildConfig.config
+    );
   }
 
   const { time } = buildConfig;
@@ -548,8 +551,8 @@ async function buildInternal(
   if (buildConfig.options.emit && !buildConfig.options.dev && !isPartialBuild) {
     await buildConfig.files.remove(buildConfig.buildDir);
   }
-  await buildConfig.files.mkdir(buildConfig.buildDir);
-  if (isPartialBuild) {
+  if (buildConfig.options.emit) await buildConfig.files.mkdir(buildConfig.buildDir);
+  if (isPartialBuild && buildConfig.options.emit) {
     await buildConfig.files.remove(join(buildConfig.buildDir, "meta", "build.json"));
   }
   await buildConfig.files.mkdir(buildConfig.requestCacheDir);
@@ -675,22 +678,22 @@ async function buildInternal(
 
   let manifest: BuildManifest | undefined;
   let outputRoot: string | undefined;
-  if (buildConfig.options.emit) {
-    const saveStartedAt = await enterPhase("save-files");
-    const { failedToWrite, timings: saveTimings } = await fileHandler.saveAll(false, buildConfig.concurrency.write);
-    Object.assign(timings, saveTimings);
-    if (failedToWrite.length) {
-      const details = failedToWrite
-        .slice(0, 5)
-        .map(({ filePath, err }) => `${filePath}: ${err instanceof Error ? err.message : String(err)}`)
-        .join("\n");
-      const cause = failedToWrite[0].err;
-      throw Object.assign(new Error(`Failed to write ${failedToWrite.length} output file(s):\n${details}`, { cause }), {
-        code: (cause as NodeJS.ErrnoException)?.code,
-        path: failedToWrite[0].filePath,
-      });
-    }
+  const saveStartedAt = await enterPhase("save-files");
+  const { failedToWrite, timings: saveTimings } = await fileHandler.saveAll(false, buildConfig.concurrency.write);
+  Object.assign(timings, saveTimings);
+  if (failedToWrite.length) {
+    const details = failedToWrite
+      .slice(0, 5)
+      .map(({ filePath, err }) => `${filePath}: ${err instanceof Error ? err.message : String(err)}`)
+      .join("\n");
+    const cause = failedToWrite[0].err;
+    throw Object.assign(new Error(`Failed to write ${failedToWrite.length} output file(s):\n${details}`, { cause }), {
+      code: (cause as NodeJS.ErrnoException)?.code,
+      path: failedToWrite[0].filePath,
+    });
+  }
 
+  if (buildConfig.options.emit) {
     const inventoryStarted = performance.now();
     const resolvedOutputRoot = buildConfig.files.resolve(buildConfig.buildDir);
     for (const path of previousOutput) {
@@ -808,14 +811,14 @@ async function buildInternal(
       join(buildConfig.buildDir, "meta", "build.json"),
       JSON.stringify(manifest, null, 2)
     );
-    timings["save-files"] = Date.now() - saveStartedAt;
-    await onEvent?.({
-      type: "phase-completed",
-      phase: "save-files",
-      durationMs: Date.now() - saveStartedAt,
-      at: new Date().toISOString(),
-    });
   }
+  timings["save-files"] = Date.now() - saveStartedAt;
+  await onEvent?.({
+    type: "phase-completed",
+    phase: "save-files",
+    durationMs: Date.now() - saveStartedAt,
+    at: new Date().toISOString(),
+  });
 
   const result: HssBuildResult = manifest
     ? {
@@ -828,7 +831,7 @@ async function buildInternal(
       }
     : { resultVersion: BUILD_RESULT_VERSION, status: "not-emitted" };
 
-  if (manifest && Object.keys(extractions.cacheStats || {}).length) {
+  if (manifest && !isPartialBuild && Object.keys(extractions.cacheStats || {}).length) {
     // Entries saved by a failed output build must not become reusable cache hits.
     await buildConfig.files.writeFile(
       join(buildConfig.cacheDir, EXTRACTION_CACHE_COMMIT),

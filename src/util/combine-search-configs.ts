@@ -13,7 +13,7 @@ export function combineSearchConfigs(
       fields: [],
     },
   };
-  const schemaRecord: Record<string, SearchExtractionConfig["schema"][0]> = {};
+  const schemaRecord = new Map<string, SearchExtractionConfig["schema"]["fields"][number]>();
 
   for (const config of configs) {
     if (!config) continue;
@@ -41,18 +41,11 @@ export function combineSearchConfigs(
     };
 
     for (const field of fields) {
-      if (!schemaRecord[field.name]) {
-        schemaRecord[field.name] = field;
-      } else {
-        schemaRecord[field.name] = {
-          ...schemaRecord[field.name],
-          ...field,
-        };
-      }
+      schemaRecord.set(field.name, { ...schemaRecord.get(field.name), ...field });
     }
   }
 
-  combinedConfig.schema.fields = Object.values(schemaRecord);
+  combinedConfig.schema.fields = [...schemaRecord.values()];
 
   return combinedConfig;
 }

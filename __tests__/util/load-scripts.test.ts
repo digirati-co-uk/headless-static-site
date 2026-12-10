@@ -70,10 +70,11 @@ describe("loadScripts and global registration dedupe", () => {
       ].join("\n")
     );
 
-    await loadScripts({ scripts: "./scripts", cwd: testDir });
-    await loadScripts({ scripts: "./scripts", cwd: testDir });
+    const first = await loadScripts({ scripts: "./scripts", cwd: testDir });
+    const second = await loadScripts({ scripts: "./scripts", cwd: testDir });
 
-    const globals = getNodeGlobals();
+    expect(getNodeGlobals().enrichments).toEqual([]);
+    const globals = getNodeGlobals([...first, ...second]);
     expect(globals.enrichments.length).toBe(1);
     expect(globals.enrichments[0].name).toBe("v1");
   });

@@ -1,3 +1,4 @@
+import { isSafeOutputPath } from "../output-validation.ts";
 import type { CollectionFinalizer, CollectionOrder } from "./finalize-collection.ts";
 import fs from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -9,12 +10,9 @@ import { ImageServiceLoader } from "@atlas-viewer/iiif-image-api";
 import chalk from "chalk";
 import packageJson from "../../package.json";
 import { OUTPUT_FORMAT_VERSION } from "../output-contract.ts";
-import { IIIFJSONStore } from "../stores/iiif-json";
-import { IIIFRemoteStore } from "../stores/iiif-remote";
-import { IIIFMemoryStore } from "../stores/iiif-memory.ts";
 import { combineSearchConfigs } from "./combine-search-configs";
 import type { Enrichment } from "./enrich";
-import type { Extraction } from "./extract";
+import type { Extraction, SearchExtractionConfig } from "./extract";
 import { FileHandler } from "./file-handler";
 import { createFiletypeCache } from "./file-type-cache";
 import {
@@ -114,12 +112,6 @@ export interface BuildBuiltIns {
   fetch?: typeof globalThis.fetch;
 }
 
-const storeTypes = {
-  "iiif-json": IIIFJSONStore,
-  "iiif-remote": IIIFRemoteStore,
-  "iiif-memory": IIIFMemoryStore,
-};
-
 export const CACHE_FORMAT_VERSION = 1;
 
 export function getExternalCacheDirectory(cacheRoot: string, dev: boolean) {
@@ -204,6 +196,29 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
       : defaultCacheDir;
   const buildDir = options.dev ? devBuild : options.out || defaultBuildDir;
   const filesDir = join(cacheDir, "files");
+  const reservedMetaPaths = new Set([
+    "build.json", "resource-descriptors.json", "resources.json", "sitemap.json", "indices.json",
+    "facets.json", "canvas-search-index.json", "editable.json", "overrides.json", "trace.json",
+  ]);
+  const managedMetaPaths = new Set<string>();
+  const metaOutputPath = (path: string) => {
+    if (!isSafeOutputPath(path) || reservedMetaPaths.has(path) || path === "search" || path.startsWith("search/")) {
+      throw new Error(`Invalid managed metadata path: ${path}`);
+    }
+    if (managedMetaPaths.has(path)) throw new Error(`Output collision for managed metadata: meta/${path}`);
+    managedMetaPaths.add(path);
+    return join(buildDir, "meta", path);
+  };
+  const metaFiles = {
+    async saveJson(path: string, data: object) {
+      const output = metaOutputPath(path);
+      if (options.emit) await files.saveJson(output, data, false, "managed metadata");
+    },
+    async writeFile(path: string, data: string | Buffer) {
+      const output = metaOutputPath(path);
+      if (options.emit) await files.saveBinary(output, Buffer.from(data), "managed metadata");
+    },
+  };
 
   const slugs = Object.fromEntries(
     Object.entries(config.slugs || {}).map(([key, value]) => {
@@ -240,8 +255,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   const fileTypeCache = createFiletypeCache(files.resolve(join(cacheDir, "file-types.json")));
 
   const scriptsPath = options.scripts || resolvedConfigSource.defaultScriptsPath;
-  await loadScripts({ ...options, scripts: scriptsPath, cwd }, log);
-  const globals = getNodeGlobals();
+  const globals = getNodeGlobals(await loadScripts({ ...options, scripts: scriptsPath, cwd }, log));
 
   // Resolve IDs before selection and lifecycle setup, including store-only steps.
   const selectBuiltIns = <T extends { id: string }>(builtIn: T[]) => {
@@ -293,7 +307,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   // Store-only steps need lifecycle hooks too; unselected project scripts must not run setup/collect.
   const activeScriptIds = new Set([...toRun, ...stores.flatMap((store) => config.stores[store].run || [])]);
   const availableScripts = <T extends { id: string }>(scripts: T[]) =>
-    allowAllBuiltIns ? scripts : scripts.filter((script) => activeScriptIds.has(script.id));
+    scripts.filter((script) => activeScriptIds.has(script.id));
 
   const manifestRewrites = rewrites.filter((e) => e.types.includes("Manifest"));
   const collectionRewrites = rewrites.filter((e) => e.types.includes("Collection"));
@@ -310,7 +324,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   const virtualCacheDir = join(cacheDir, "_virtual");
 
   const server = options.dev
-    ? { url: resolveHostUrl(config.server?.url || env.DEV_SERVER || "http://localhost:7111") }
+    ? { url: resolveHostUrl((typeof config.server === "string" ? config.server : config.server?.url) || env.DEV_SERVER || "http://localhost:7111") }
     : config.server || env.SERVER_URL;
 
   const time = async <T>(label: string, promise: Promise<T>): Promise<T> => {
@@ -330,8 +344,9 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
     request
   );
   const imageServiceLoader = new (class extends ImageServiceLoader {
-    fetchService(serviceId: string): Promise<any & { real: boolean }> {
-      return requestCache.fetch(serviceId);
+    async fetch(input: RequestInfo, init?: RequestInit) {
+      if (typeof input !== "string") return request(input, init);
+      return Response.json(await requestCache.fetch(input, init));
     }
   })();
 
@@ -349,45 +364,31 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   };
 
   // Search.
-  const searchIndexes = [];
-  let defaultIndex = null;
-  if (config.search) {
-    for (const index of config.search.indexNames || []) {
-      if (index === "manifest") {
-        defaultIndex = "manifest";
-      }
-      const searchConfigs = [];
-      for (const extraction of extractions) {
-        if (extraction.search?.[index]) {
-          searchConfigs.push(extraction.search[index]);
-        }
-      }
-      for (const enrichment of [...enrichments, ...collectionFinalizers]) {
-        if (enrichment.search?.[index]) {
-          searchConfigs.push(enrichment.search[index]);
-        }
-      }
-      if (searchConfigs.length) {
-        searchIndexes.push(combineSearchConfigs(index, searchConfigs));
-      }
+  const configuredIndexNames = config.search?.indexNames || [];
+  const defaultIndex = config.search?.defaultIndex || ["manifests", "manifest"].find((name) =>
+    configuredIndexNames.includes(name)
+  ) || null;
+  const indexNames = configuredIndexNames.length ? configuredIndexNames : defaultIndex ? [defaultIndex] : [];
+  const storeScriptIds = new Set(stores.flatMap((store) => config.stores[store].run || []));
+  const searchExtractions = [...extractions, ...allExtractions.filter((step) => storeScriptIds.has(step.id) && !toRun.has(step.id))];
+  const searchEnrichments = [...enrichments, ...allEnrichments.filter((step) => storeScriptIds.has(step.id) && !toRun.has(step.id))];
+  const searchIndexes: Array<SearchExtractionConfig & { indexName: string }> = indexNames.flatMap((index) => {
+    const searchConfigs: SearchExtractionConfig[] = [...searchExtractions, ...searchEnrichments]
+      .flatMap((step) => step.search?.[index] ? [step.search[index]] : []);
+    for (const finalizer of collectionFinalizers) {
+      const schema = finalizer.search?.[index] || (index === defaultIndex ? finalizer.searchDefault : undefined);
+      if (schema) searchConfigs.push(schema);
     }
-  }
-
-  const indexNames =
-    config.search?.indexNames && config.search.indexNames.length > 0
-      ? config.search.indexNames
-      : defaultIndex
-        ? [defaultIndex]
-        : [];
-
+    return searchConfigs.length ? [combineSearchConfigs(index, searchConfigs)] : [];
+  });
   const search = {
     indexNames,
-    defaultIndex: config.search?.defaultIndex || defaultIndex,
+    defaultIndex,
     indexes: searchIndexes,
     emitRecord: config.search?.emitRecord ?? true,
   };
 
-  const trace = builtIns.tracer || (options.dev ? new Tracer() : null);
+  const trace = builtIns.tracer || (options.dev || options.debug ? new Tracer() : null);
 
   return {
     trace,
@@ -425,6 +426,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
     extractionCacheGeneration: randomUUID(),
     buildDir,
     filesDir,
+    metaFiles,
     stores,
     concurrency,
 
@@ -442,8 +444,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
     configPath: resolvedConfigSource.configPath,
     configWatchPaths: resolvedConfigSource.watchPaths,
     resolvedScriptsPath: scriptsPath,
-    // Currently hard-coded.
-    storeTypes,
+    storeTypes: builtIns.storeTypes,
   };
 }
 

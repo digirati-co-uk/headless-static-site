@@ -36,6 +36,7 @@ export function isSafeOutputPath(path: unknown): path is string {
     !isAbsolute(path) &&
     !/^[A-Za-z]:\//.test(path) &&
     !path.includes("\\") &&
+    !path.includes("\0") &&
     posix.normalize(path) === path &&
     !path.split("/").some((part) => part === "" || part === "." || part === "..")
   );

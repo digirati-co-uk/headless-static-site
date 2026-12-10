@@ -85,10 +85,7 @@ export function compileReverseSlugConfig(config: SlugConfig): CompiledSlugConfig
       path = path.slice(config.addedPrefix.length);
     }
 
-    const parts = [`${config.protocol || "https"}://${domain}`];
-    if (prefix) {
-      parts.push(prefix);
-    }
+    const parts = [`${config.protocol || "https"}://${domain}`, prefix || "/"];
     if (pathSeparator) {
       parts.push(path.replaceAll(pathSeparator, "/"));
     } else {

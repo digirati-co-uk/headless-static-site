@@ -39,7 +39,6 @@ export function createCacheResource({
     "search-record.json": join(resourcePath, "search-record.json"),
   };
   const filesDir = join(resourcePath, "files");
-  const vaultData = parentManifest ? null : fs.openJson(files["vault.json"]);
   const loadedCaches = lazyValue<Record<string, any>>(() => fs.loadJson(files["caches.json"]));
   const loadedMeta = lazyValue<Record<string, any>>(() => fs.loadJson(files["meta.json"]));
   const loadedIndices = lazyValue<Record<string, string[]>>(() => fs.loadJson(files["indices.json"]));
@@ -47,8 +46,10 @@ export function createCacheResource({
   const newMeta = {};
   const newCaches = {};
   const newIndices = {};
-  const newSearchRecord = {};
+  const newSearchRecord: Partial<SearchRecordReturn> = {};
+  const deletedSearchFields = new Set<string>();
   let didChange = false;
+  let loadingVault: Promise<Vault> | undefined;
 
   function getThumbnailId(thumbnail: any): string | undefined {
     if (!thumbnail) {
@@ -68,34 +69,29 @@ export function createCacheResource({
   }
 
   function syncSearchRecordFromMeta(metaUpdate: Record<string, any>) {
-    // Keep extracted search records aligned with late meta updates (e.g. injected collection membership).
-    if (!hasSearchRecordContext()) {
-      return;
-    }
-    const record = (newSearchRecord as any).record || {};
+    const syncCollections = "partOfCollections" in metaUpdate;
+    const syncThumbnail = "thumbnail" in metaUpdate;
+    const syncTotal = "totalItems" in metaUpdate;
+    if ((!syncCollections && !syncThumbnail && !syncTotal) || !hasSearchRecordContext()) return;
+    const record = newSearchRecord.record ||= {};
 
-    if ("partOfCollections" in metaUpdate) {
+    function setField(key: string, value: unknown) {
+      if (value === undefined) {
+        delete record[key];
+        deletedSearchFields.add(key);
+      } else {
+        record[key] = value;
+        deletedSearchFields.delete(key);
+      }
+    }
+
+    if (syncCollections) {
       record.collections = Array.isArray(metaUpdate.partOfCollections)
         ? metaUpdate.partOfCollections.map((c: any) => c?.slug).filter(Boolean)
         : [];
     }
-    if ("thumbnail" in metaUpdate) {
-      const thumbnailId = getThumbnailId(metaUpdate.thumbnail);
-      if (thumbnailId) {
-        record.thumbnail = thumbnailId;
-      } else {
-        delete record.thumbnail;
-      }
-    }
-    if ("totalItems" in metaUpdate) {
-      if (typeof metaUpdate.totalItems === "number") {
-        record.totalItems = metaUpdate.totalItems;
-      } else {
-        delete record.totalItems;
-      }
-    }
-
-    (newSearchRecord as any).record = record;
+    if (syncThumbnail) setField("thumbnail", getThumbnailId(metaUpdate.thumbnail));
+    if (syncTotal) setField("totalItems", typeof metaUpdate.totalItems === "number" ? metaUpdate.totalItems : undefined);
   }
 
   const caches = {
@@ -115,12 +111,15 @@ export function createCacheResource({
   };
   const searchRecord = {
     get value() {
-      return loadedSearchRecord.value.then((current) => mergeSearchResult(current || {}, newSearchRecord));
+      return loadedSearchRecord.value.then((current) => {
+        const search = mergeSearchResult(current || {}, newSearchRecord);
+        for (const key of deletedSearchFields) delete search.record[key];
+        return search;
+      });
     },
   };
 
   return {
-    vaultData,
     caches,
     searchRecord,
     meta,
@@ -146,12 +145,16 @@ export function createCacheResource({
     },
 
     async attachVault(): Promise<any> {
-      if (!vaultData) {
+      if (parentManifest) {
         throw new Error("Can only load Manifest Vault");
       }
       if (!resource.vault || !(resource.vault instanceof Vault)) {
-        resource.vault = new Vault();
-        resource.vault.getStore().setState(await vaultData);
+        loadingVault ||= fs.openJson(files["vault.json"]).then((state) => {
+          const vault = new Vault();
+          vault.getStore().setState(state);
+          return vault;
+        });
+        resource.vault = await loadingVault;
       }
 
       return resource.vault.getObject(resource.id);
@@ -159,7 +162,7 @@ export function createCacheResource({
 
     async getVaultBuilder() {
       if (!resource.vault) {
-        this.attachVault();
+        await this.attachVault();
       }
       return new IIIFBuilder(resource.vault as any);
     },
@@ -201,6 +204,9 @@ export function createCacheResource({
         mergeIndices(newIndices, result.indices);
       }
       if (result.search) {
+        for (const key of deletedSearchFields) {
+          if (Object.hasOwn(result.search.record || {}, key)) deletedSearchFields.delete(key);
+        }
         mergeSearchResult(newSearchRecord, result.search);
       }
 

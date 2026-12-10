@@ -1,24 +1,26 @@
+import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import slug from "slug";
 import { type Database, open } from "sqlite";
-import sqlite3 from "sqlite3";
 import { getValue } from "../extract/extract-label-string.ts";
 import type { Enrichment } from "../util/enrich.ts";
 
 export const manifestSqlite: Enrichment<{
-  db: Database<sqlite3.Database, sqlite3.Statement>;
+  db: Database;
   enableTopics?: boolean;
 }> = {
   name: "sqlite",
   id: "manifest-sqlite",
   types: ["Manifest"],
   configure: async (api, config = {}) => {
-    await mkdir(api.build.filesDir, { recursive: true });
+    const requireFromProject = createRequire(api.build.files.resolve("package.json"));
+    const { Database: driver } = requireFromProject("sqlite3");
+    await mkdir(join(api.build.filesDir, "meta"), { recursive: true });
     const dbFile = join(api.build.filesDir, "meta", "manifests.db");
     const db = await open({
       filename: dbFile,
-      driver: sqlite3.Database,
+      driver,
     });
 
     await db.exec(
@@ -131,6 +133,6 @@ export const manifestSqlite: Enrichment<{
     return {};
   },
   close: async (config) => {
-    config.db.close();
+    await config.db.close();
   },
 };

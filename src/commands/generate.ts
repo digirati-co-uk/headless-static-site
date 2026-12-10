@@ -1,10 +1,10 @@
 import fs from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { cwd } from "node:process";
 import { IIIFBuilder } from "@iiif/builder";
 import type { Command } from "commander";
 import { nasaGenerator } from "../generator/nasa-generator.ts";
-import { getConfig } from "../util/get-config.ts";
+import { type IIIFRC, resolveConfigSource } from "../util/get-config.ts";
 import { getNodeGlobals } from "../util/get-node-globals.ts";
 import type { IIIFGenerator } from "../util/iiif-generator.ts";
 import { type LazyValue, lazyValue } from "../util/lazy-value.ts";
@@ -16,6 +16,7 @@ import { createStoreRequestCache } from "../util/store-request-cache.ts";
 
 interface GenerateOptions {
   cwd?: string;
+  config?: string;
   scripts?: string;
   debug?: boolean;
   cache?: boolean;
@@ -32,13 +33,20 @@ const defaultGenerators: IIIFGenerator[] = [
 export const defaultCacheDir = "./.iiif/_generator";
 
 export async function generateCommand(options: GenerateOptions, command?: Command) {
+  await generate(options);
+}
+
+export async function generate(options: GenerateOptions, customConfig?: IIIFRC) {
   const workingDirectory = options.cwd || cwd();
-  const config = await getConfig(undefined, workingDirectory);
+  const resolvedConfig = customConfig ? undefined : await resolveConfigSource(options.config, workingDirectory);
+  const config = customConfig ?? resolvedConfig?.config;
+  if (!config?.generators || !Object.keys(config.generators).length) return;
   const { debug, ui } = options;
   const network = resolveNetworkConfig(config.network);
 
-  await loadScripts({ ...options, cwd: workingDirectory });
-  const globals = getNodeGlobals();
+  const globals = getNodeGlobals(await loadScripts({
+    ...options, cwd: workingDirectory, scripts: options.scripts || resolvedConfig?.defaultScriptsPath,
+  }));
   const generatorDirectory = join(workingDirectory, defaultCacheDir);
   const allGenerators = [...defaultGenerators, ...globals.generators];
 
@@ -68,7 +76,7 @@ export async function generateCommand(options: GenerateOptions, command?: Comman
       }
 
       const buildDirectory = generator.output
-        ? join(workingDirectory, generator.output)
+        ? resolve(workingDirectory, generator.output)
         : join(generatorDirectory, generatorName, "build");
       const cacheDirectory = join(generatorDirectory, generatorName);
       const resourcesDirectory = join(cacheDirectory, "resources");
@@ -87,7 +95,8 @@ export async function generateCommand(options: GenerateOptions, command?: Comman
       await fs.promises.mkdir(buildDirectory, { recursive: true });
 
       const globalCacheFile = join(cacheDirectory, "cache.json");
-      const globalCache = lazyValue(() => loadJson(globalCacheFile));
+      const openCache = (path: string) => lazyValue(() => options.cache === false ? Promise.resolve({}) : loadJson(path));
+      const globalCache = openCache(globalCacheFile);
       const generatorApi = {
         config: generatorConfig,
         caches: globalCache,
@@ -108,28 +117,18 @@ export async function generateCommand(options: GenerateOptions, command?: Comman
 
       totalResources += resources.length;
 
-      let globalInvalidate = false;
-      // First check if we need to invalidate everything
-      const invalidate = foundGenerator.invalidate
+      const invalidate = options.cache === false || (foundGenerator.invalidate
         ? await foundGenerator.invalidate(resources, generatorApi)
-        : !fs.existsSync(globalCacheFile);
+        : !fs.existsSync(globalCacheFile));
+      let globalInvalidate = invalidate;
 
-      globalInvalidate = globalInvalidate || invalidate;
-
-      if (!invalidate) {
-        for (const resource of resources) {
-          if (!resource.id) {
-            throw new Error(`Resource ${resource.type} has no id`);
-          }
-          const resourceCacheFile = join(resourcesDirectory, resource.id, "cache.json");
-          resourceCaches[resource.id] = lazyValue(() => loadJson(resourceCacheFile));
-
-          invalidateMap[resource.id] = foundGenerator.invalidateEach
-            ? await foundGenerator.invalidateEach(resource, generatorApi)
-            : fs.existsSync(resourceCacheFile);
-
-          globalInvalidate = globalInvalidate || invalidateMap[resource.id];
-        }
+      for (const resource of resources) {
+        if (!resource.id) throw new Error(`Resource ${resource.type} has no id`);
+        const resourceCacheFile = join(resourcesDirectory, resource.id, "cache.json");
+        resourceCaches[resource.id] = openCache(resourceCacheFile);
+        invalidateMap[resource.id] = invalidate || !fs.existsSync(resourceCacheFile) ||
+          Boolean(await foundGenerator.invalidateEach?.(resource, generatorApi));
+        globalInvalidate ||= invalidateMap[resource.id];
       }
 
       for (const resource of resources) {
@@ -163,15 +162,9 @@ export async function generateCommand(options: GenerateOptions, command?: Comman
       }
       await waitSavingFiles();
 
-      if (foundGenerator.generate && globalInvalidate) {
-        const response = await foundGenerator.generate(resources, cacheDirectory, generatorApi);
-
-        const cache = response.cache || {};
-
-        // @todo - do something with the store?
-        const store = response.store || {};
-
-        saveJson(join(cacheDirectory, "cache.json"), cache);
+      if (globalInvalidate) {
+        const response = await foundGenerator.generate?.(resources, cacheDirectory, generatorApi);
+        saveJson(globalCacheFile, response?.cache || {});
       }
       await waitSavingFiles();
 

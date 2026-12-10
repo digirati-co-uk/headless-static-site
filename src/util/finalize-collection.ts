@@ -21,6 +21,8 @@ export interface CollectionFinalizer<Config = any> {
   id: string;
   name: string;
   search?: Record<string, SearchExtractionConfig>;
+  /** Additional schema fields for the configured default search index. */
+  searchDefault?: SearchExtractionConfig;
   configure?: (api: CollectionFinalizerApi, config: Partial<Config>) => Config | Promise<Config>;
   handler: (
     collection: FinalCollection,

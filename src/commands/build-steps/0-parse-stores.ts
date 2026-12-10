@@ -3,6 +3,7 @@ import type { IFS } from "unionfs";
 import type { BuildProgressCallbacks } from "../../util/build-progress.ts";
 import { assertSafeSlug, makeGetSlugHelper } from "../../util/make-slug-helper.ts";
 import { resolveNetworkConfig } from "../../util/network.ts";
+import { readIiifFile } from "../../util/read-iiif-file.ts";
 import { createStoreRequestCache } from "../../util/store-request-cache.ts";
 import type { ParsedResource, Store } from "../../util/store.ts";
 import type { BuildConfig } from "../build.ts";
@@ -197,10 +198,11 @@ export async function parseStores(
           !previous.virtual &&
           previous.storeId === resource.storeId &&
           previous.source.type === "disk" &&
-          (dirname(previous.source.filePath) === folder || previous.source.filePath.replace(/\.json$/i, "") === folder)
+          (dirname(previous.source.filePath) === folder ||
+            previous.source.filePath.replace(/\.(json|ya?ml)$/i, "") === folder)
         ) {
           // An authored collection owns this folder; retain its membership and metadata.
-          const authored = await files.loadJson(previous.path, true);
+          const authored = await readIiifFile(files, previous.path, true);
           const generated = await files.loadJson(resource.path);
           const id = authored.id || authored["@id"];
           if (!id) throw new Error(`Missing IIIF id in ${previous.path}`);
@@ -251,7 +253,7 @@ export async function parseStores(
     if (resource.source.type === "remote") return storeRequestCaches[resource.storeId].fetch(resource.path);
     if (resource.source.type === "memory")
       return effectiveStoreConfigs[resource.storeId].inputs[resource.source.index].resource;
-    return files.loadJson(resource.virtual ? resource.path : resource.source.filePath, !resource.virtual);
+    return readIiifFile(files, resource.virtual ? resource.path : resource.source.filePath, !resource.virtual);
   };
   for (const resource of Object.values(storeResources).flat()) {
     if (!resource.virtual || resource.type !== "Collection") continue;

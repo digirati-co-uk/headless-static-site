@@ -41,15 +41,14 @@ export async function extract(
     concurrency,
   } = buildConfig;
   if (!options.extract) {
-    // This is to remind us that we _cant_ export a site map without extracting.
-    return {};
+    return { collections: {}, stats: {}, cacheStats: {} };
   }
 
   const startTime = performance.now();
   const useNetworkCache = options.networkCache ?? true;
   const requestCache = createStoreRequestCache(
     "_extract",
-    requestCacheDir,
+    files.resolve(requestCacheDir),
     !useNetworkCache,
     undefined,
     buildConfig.network,
@@ -261,8 +260,14 @@ export async function extract(
 
       progress.increment();
 
+      const canvasSteps = new Set(canvasExtractions);
+      for (const id of runSteps || []) {
+        const step = allExtractions.find((entry) => entry.id === id && entry.types.includes("Canvas"));
+        if (step) canvasSteps.add(step);
+      }
+
       // Canvas extractions.
-      if (manifest.type === "Manifest" && canvasExtractions.length) {
+      if (manifest.type === "Manifest" && canvasSteps.size) {
         // Canvas extractions
         // These will have to be saved alongside the manifest in the same folder. We could do:
         //  - manifest.json
@@ -290,7 +295,8 @@ export async function extract(
 
           const canvasResource = canvasCache.getCanvasResource();
 
-          for (const canvasExtraction of canvasExtractions) {
+          for (const canvasExtraction of canvasSteps) {
+            if (skipSteps.includes(canvasExtraction.id)) continue;
             if (canvasExtraction.cache)
               throw new Error("Result caching currently supports Manifest and Collection extractions only");
             const storeConfig = extractionConfigs[canvasExtraction.id] || {};
@@ -364,8 +370,9 @@ export async function extract(
           canvasIndex++;
         }
 
-        for (const canvasExtraction of canvasExtractions) {
+        for (const canvasExtraction of canvasSteps) {
           if (
+            !skipSteps.includes(canvasExtraction.id) &&
             canvasExtraction.collectManifest &&
             temp[canvasExtraction.id] &&
             temp[canvasExtraction.id][manifest.slug]
@@ -392,7 +399,6 @@ export async function extract(
   await queue.onIdle();
   log(`Saving ${savingFiles.length} files`);
   await Promise.all(savingFiles);
-  if (failures.length) throw failures[0];
   // Cache hits must not change collector or generated membership order.
   const resourceOrder = new Map(allResources.map((resource, index) => [resource.slug, index]));
   const compareResources = (a: string, b: string) =>
@@ -403,11 +409,9 @@ export async function extract(
   }
 
   for (const extraction of allExtractions) {
-    if (extraction.close) {
-      const extractionConfig = extractionConfigs[extraction.id] || {};
-      await extraction.close(extractionConfig);
-    }
-    if (extraction.collect && temp[extraction.id]) {
+    if (failures.length) break;
+    try {
+      if (!extraction.collect || !temp[extraction.id]) continue;
       const extractionConfig = extractionConfigs[extraction.id] || {};
       const resp = await extraction.collect(
         temp[extraction.id],
@@ -419,10 +423,9 @@ export async function extract(
         for (const manifestSlug of Object.keys(resp.temp)) {
           enqueue(async () => {
             const extractionConfig = extractionConfigs[extraction.id] || {};
-            const foundManifest = allResources.find((r) => r.slug === manifestSlug);
-            if (!foundManifest) {
-              return;
-            }
+            const index = resourceOrder.get(manifestSlug);
+            if (index === undefined) return;
+            const foundManifest = allResources[index];
             const manifestCache = createCacheResource({
               resource: foundManifest,
               temp,
@@ -442,14 +445,22 @@ export async function extract(
             await manifestCache.save();
           });
         }
+        await queue.onIdle();
       }
+    } catch (error) {
+      failures.push(error);
     }
   }
 
-  await queue.onIdle();
-  if (failures.length) throw failures[0];
-
+  for (const extraction of allExtractions) {
+    try {
+      await extraction.close?.(extractionConfigs[extraction.id] || {});
+    } catch (error) {
+      failures.push(error);
+    }
+  }
   progress.stop();
+  if (failures.length) throw failures[0];
 
   stats._total = performance.now() - startTime;
 

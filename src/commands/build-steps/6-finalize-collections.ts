@@ -1,5 +1,6 @@
 import { hydrateCollectionItems } from "../../util/hydrate-collection-items.ts";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { getValue } from "../../extract/extract-label-string.ts";
 import type { BuildConfig } from "../build.ts";
 import type { FinalCollection } from "../../util/finalize-collection.ts";
@@ -56,66 +57,70 @@ export async function finalizeCollections(
       for (const [slug, collection] of Object.entries(collections)) {
         await step.handler(collection, { ...api, slug }, stepConfig);
       }
-      if (searchRecords.size !== identities.size)
-        throw new Error(`Collection finalizer "${step.id}" cannot change search record membership`);
-      for (const [slug, record] of searchRecords) {
-        const identity = identities.get(slug);
-        if (!identity || record !== identity.record || record.id !== identity.id || record.slug !== identity.slug)
-          throw new Error(`Collection finalizer "${step.id}" cannot change search record id or slug (${slug})`);
-      }
-      const changes = new Map<string, Record<string, any>>();
-      for (const [slug, collection] of Object.entries(collections)) {
-        const previous = before[slug];
-        if (
-          collection.id !== previous.id ||
-          collection.type !== "Collection" ||
-          collection["hss:slug"] !== previous["hss:slug"]
-        )
-          throw new Error(`Collection finalizer "${step.id}" cannot change id, type or slug (${slug})`);
-        if (collection.items !== undefined && !Array.isArray(collection.items))
-          throw new Error(`Collection finalizer "${step.id}" must leave items as an array (${slug})`);
-        if (JSON.stringify(collection.items) !== JSON.stringify(previous.items))
-          collection["hss:totalItems"] = collection.items?.length || 0;
-        const old = snippet(previous),
-          current = snippet(collection);
-        changes.set(
-          collection.id,
-          Object.fromEntries(
-            [...new Set([...Object.keys(old), ...Object.keys(current)])]
-              .filter((key) => JSON.stringify(old[key]) !== JSON.stringify(current[key]))
-              .map((key) => [key, current[key]])
-          )
-        );
-      }
-      const byId = new Map(Object.values(collections).map((collection) => [collection.id, collection]));
-      const visited = new WeakSet<object>();
-      const refresh = (reference: any, ancestor = false) => {
-        if (!reference || typeof reference !== "object" || visited.has(reference)) return;
-        visited.add(reference);
-        const canonical = byId.get(reference.id);
-        if (canonical && reference !== canonical) {
-          for (const [key, value] of Object.entries(changes.get(reference.id) || {})) {
-            if (
-              ancestor &&
-              (key === "partOf" || (key !== "background" && !Object.prototype.hasOwnProperty.call(reference, key)))
-            )
-              continue;
-            if (value === undefined) delete reference[key];
-            else Object.defineProperty(reference, key, { value, writable: true, enumerable: true, configurable: true });
-          }
-          // Featured sections embed immediate members, never their descendants.
-          if (!ancestor && Array.isArray(reference.items)) reference.items = (canonical.items || []).map(snippet);
-        }
-        if (!ancestor) {
-          for (const item of reference.items || []) refresh(item);
-          for (const parent of reference.partOf || []) refresh(parent, true);
-        }
-      };
-      for (const collection of Object.values(collections)) refresh(collection);
-      for (const resource of Object.values(resources)) refresh(resource);
     } finally {
       await step.close?.(stepConfig);
     }
+    if (Object.keys(collections).length !== Object.keys(before).length)
+      throw new Error(`Collection finalizer "${step.id}" cannot change collection membership`);
+    if (searchRecords.size !== identities.size)
+      throw new Error(`Collection finalizer "${step.id}" cannot change search record membership`);
+    for (const [slug, record] of searchRecords) {
+      const identity = identities.get(slug);
+      if (!identity || record !== identity.record || record.id !== identity.id || record.slug !== identity.slug)
+        throw new Error(`Collection finalizer "${step.id}" cannot change search record id or slug (${slug})`);
+    }
+    const changes = new Map<string, Record<string, any>>();
+    for (const [slug, collection] of Object.entries(collections)) {
+      const previous = before[slug];
+      if (
+        !Object.hasOwn(before, slug) ||
+        collection.id !== previous.id ||
+        collection.type !== "Collection" ||
+        collection["hss:slug"] !== previous["hss:slug"]
+      )
+        throw new Error(`Collection finalizer "${step.id}" cannot change id, type or slug (${slug})`);
+      if (collection.items !== undefined && !Array.isArray(collection.items))
+        throw new Error(`Collection finalizer "${step.id}" must leave items as an array (${slug})`);
+      const itemCount = collection.items?.length || 0;
+      if (collection["hss:totalItems"] !== itemCount && !isDeepStrictEqual(collection.items, previous.items))
+        collection["hss:totalItems"] = itemCount;
+      const old = snippet(previous),
+        current = snippet(collection);
+      changes.set(
+        collection.id,
+        Object.fromEntries(
+          [...new Set([...Object.keys(old), ...Object.keys(current)])]
+            .filter((key) => JSON.stringify(old[key]) !== JSON.stringify(current[key]))
+            .map((key) => [key, current[key]])
+        )
+      );
+    }
+    const byId = new Map(Object.values(collections).map((collection) => [collection.id, collection]));
+    const visited = new WeakSet<object>();
+    const refresh = (reference: any, ancestor = false) => {
+      if (!reference || typeof reference !== "object" || visited.has(reference)) return;
+      visited.add(reference);
+      const canonical = byId.get(reference.id);
+      if (canonical && reference !== canonical) {
+        for (const [key, value] of Object.entries(changes.get(reference.id) || {})) {
+          if (
+            ancestor &&
+            (key === "partOf" || (key !== "background" && !Object.prototype.hasOwnProperty.call(reference, key)))
+          )
+            continue;
+          if (value === undefined) delete reference[key];
+          else Object.defineProperty(reference, key, { value, writable: true, enumerable: true, configurable: true });
+        }
+        // Featured sections embed immediate members, never their descendants.
+        if (!ancestor && Array.isArray(reference.items)) reference.items = (canonical.items || []).map(snippet);
+      }
+      if (!ancestor) {
+        for (const item of reference.items || []) refresh(item);
+        for (const parent of reference.partOf || []) refresh(parent, true);
+      }
+    };
+    for (const collection of Object.values(collections)) refresh(collection);
+    for (const resource of Object.values(resources)) refresh(resource);
   }
   // Hydrate detached output copies: selecting both parent and child must not deepen either document.
   const members = {

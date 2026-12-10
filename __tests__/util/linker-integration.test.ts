@@ -45,6 +45,7 @@ describe("linker integration", () => {
     extract(
       {
         id: "delayed-inject",
+        name: "Delayed metadata injection",
         types: ["Manifest"],
         collect: async (temp: any) => ({ temp }),
         injectManifest: async () => {
@@ -58,7 +59,7 @@ describe("linker integration", () => {
       async () => ({ temp: {} })
     );
     let observed: any;
-    enrich({ id: "observe-injection", types: ["Manifest"] }, async (_resource: any, api: any) => {
+    enrich({ id: "observe-injection", name: "Observe injected metadata", types: ["Manifest"] }, async (_resource: any, api: any) => {
       observed = structuredClone(await api.meta.value);
       return {};
     });
@@ -74,9 +75,9 @@ describe("linker integration", () => {
     );
     expect(observed.partOfCollections).toEqual([{ slug: "collections/demo" }]);
     expect(observed.thumbnail.id).toBe("https://example.org/thumb.jpg");
-    expect(observed.searchTime).toBeGreaterThanOrEqual(0);
     const slug = output.stores.allResources[0].slug;
     const search = JSON.parse(await readFile(join(testDir, ".iiif/build", slug, "search-record.json"), "utf8"));
+    expect(search.record.label).toBe("Demo");
     expect(search.record.collections).toEqual(["collections/demo"]);
     expect(search.record.thumbnail).toBe("https://example.org/thumb.jpg");
   });
@@ -160,6 +161,10 @@ describe("linker integration", () => {
 
   test("linker prepare can map raw data to manifest before per-resource handler", async () => {
     await mkdir(join(testDir, "raw"), { recursive: true });
+    await writeFile(join(testDir, "content/second.json"), JSON.stringify({
+      id: "https://example.org/iiif/second/manifest", type: "Manifest", label: { en: ["Second"] }, items: [],
+    }));
+    let prepareCalls = 0;
     await writeFile(
       join(testDir, "raw", "annotations.json"),
       JSON.stringify(
@@ -178,6 +183,7 @@ describe("linker integration", () => {
         name: "Prepare linker",
         types: ["Manifest"],
         prepare: async (api) => {
+          prepareCalls++;
           api.trackFile("./raw/annotations.json");
           const raw = JSON.parse(await readFile(join(testDir, "raw", "annotations.json"), "utf-8"));
           return {
@@ -220,6 +226,7 @@ describe("linker integration", () => {
         cache: false,
         debug: false,
         ui: false,
+        concurrency: { link: 2 },
       },
       defaultBuiltIns,
       {
@@ -228,7 +235,8 @@ describe("linker integration", () => {
       }
     );
 
-    expect(output.linked?.stats?.linked).toBe(1);
+    expect(output.linked?.stats?.linked).toBe(2);
+    expect(prepareCalls).toBe(1);
     const slug = output.stores.allResources[0].slug;
     const preparedPath = join(testDir, ".iiif/cache", slug, "files", "linked", "prepare.json");
     const metaPath = join(testDir, ".iiif/cache", slug, "meta.json");

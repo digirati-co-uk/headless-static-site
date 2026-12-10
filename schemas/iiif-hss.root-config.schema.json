@@ -1,5 +1,5 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.example.org/iiif-hss/iiif-hss.root-config.schema.json",
   "$comment": "Replace the placeholder host/path in $id when you publish this schema.",
   "title": "IIIF HSS Root Config",
@@ -43,6 +43,7 @@
     },
     "config": {
       "type": "object",
+      "description": "Step-specific settings keyed by step ID. See Built-in extraction options in CONFIG.md for thumbnail sizes, multilingual labels and topic extraction.",
       "additionalProperties": true
     },
     "collections": {
@@ -200,6 +201,43 @@
         "skip": { "$ref": "#/$defs/stringArray" },
         "run": { "$ref": "#/$defs/stringArray" },
         "config": { "type": "object", "additionalProperties": true },
+        "validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional publication checks. Omission preserves permissive discovery and fallback slug rules.",
+          "properties": {
+            "strict": {
+              "type": "boolean",
+              "description": "Fail invalid resources/pages, missing pages, unsafe final slugs and conflicting output slugs."
+            },
+            "requireSlugTemplate": {
+              "type": "boolean",
+              "description": "Require a matching named or inline slug template, independently of strict discovery."
+            }
+          }
+        },
+        "discovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional limits; none are imposed when omitted. Counts include cached responses.",
+          "properties": {
+            "maxResources": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Distinct attempted root and child URLs per store, including aliases."
+            },
+            "maxCollectionPages": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Distinct linked collection-page URLs per store; excludes collection roots."
+            },
+            "maxChildren": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Distinct direct child reference URLs per collection across all pages."
+            }
+          }
+        },
         "inputKeys": { "type": "object", "additionalProperties": { "type": "string" } }
       }
     },
@@ -237,6 +275,43 @@
         "config": { "type": "object", "additionalProperties": true },
         "destination": { "type": "string" },
         "network": { "$ref": "#/$defs/networkConfig" },
+        "validation": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional publication checks. Omission preserves permissive discovery and fallback slug rules.",
+          "properties": {
+            "strict": {
+              "type": "boolean",
+              "description": "Fail invalid resources/pages, missing pages, unsafe final slugs and conflicting output slugs."
+            },
+            "requireSlugTemplate": {
+              "type": "boolean",
+              "description": "Require a matching named or inline slug template, independently of strict discovery."
+            }
+          }
+        },
+        "discovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional limits; none are imposed when omitted. Counts include cached responses.",
+          "properties": {
+            "maxResources": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Distinct attempted root and child URLs per store, including aliases."
+            },
+            "maxCollectionPages": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Distinct linked collection-page URLs per store; excludes collection roots."
+            },
+            "maxChildren": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Distinct direct child reference URLs per collection across all pages."
+            }
+          }
+        },
         "inputKeys": { "type": "object", "additionalProperties": { "type": "string" } }
       }
     },

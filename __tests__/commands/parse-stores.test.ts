@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { parseStores } from "../../src/commands/build-steps/0-parse-stores.ts";
 import { loadStores } from "../../src/commands/build-steps/1-load-stores.ts";
@@ -5,6 +6,10 @@ import { loadStores } from "../../src/commands/build-steps/1-load-stores.ts";
 function createFilesMock() {
   const jsonData = new Map<string, any>();
   return {
+    resolve,
+    exists(path: string) {
+      return jsonData.has(path);
+    },
     async loadJson(path: string) {
       return jsonData.get(path) || {};
     },

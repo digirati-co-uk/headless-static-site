@@ -24,13 +24,11 @@ export interface BuildConcurrencyConfig {
 }
 
 export interface IIIFRC {
-  server?: {
-    url: string;
-  };
+  server?: string | { url: string };
   run?: string[];
   builtInScripts?: boolean | string[];
   generators?: Record<string, GeneratorConfig>;
-  stores: Record<string, IIIFRemoteStore | IIIFJSONStore | IIIFMemoryStore>;
+  stores: Record<string, (IIIFRemoteStore | IIIFJSONStore | IIIFMemoryStore) & Pick<GenericStore, "metadata">>;
   slugs?: Record<string, SlugConfig>;
   config?: Record<string, any>;
   collections?: {
@@ -39,7 +37,7 @@ export interface IIIFRC {
     index?: Partial<Omit<Collection, "items">> & { items?: string[] };
     featured?: Partial<Omit<Collection, "items">> & { items?: string[] };
     manifests?: Partial<Collection>;
-    collections?: Partial<Collection>;
+    collections?: Partial<Collection> & { stores?: Partial<Collection> };
     topics?: Partial<Collection>;
   };
   search?: {
@@ -109,6 +107,7 @@ export interface ResolvedConfigSource {
   mode: ConfigMode;
   config: IIIFRC;
   configPath?: string;
+  usesDefaultStore?: boolean;
   defaultScriptsPath: string;
   watchPaths: ConfigWatchPath[];
 }
@@ -398,6 +397,7 @@ async function loadIiifConfigFolder(projectRoot: string): Promise<ResolvedConfig
 
   return {
     mode: "folder",
+    usesDefaultStore: Object.keys(mergedConfig.stores).length === 0,
     config: applyDefaultStores(mergedConfig),
     defaultScriptsPath: "./iiif-config/scripts",
     watchPaths,
@@ -438,6 +438,7 @@ export async function resolveConfigSource(configFile?: string, projectRoot = cwd
 
   return {
     mode: "default",
+    usesDefaultStore: true,
     config: { ...DEFAULT_CONFIG },
     defaultScriptsPath: "./scripts",
     watchPaths: [],

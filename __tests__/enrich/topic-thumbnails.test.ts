@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import fs from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +25,7 @@ describe("enrichTopicThumbnails", () => {
     const topicsDir = join(root, "content", "topics");
     const fileHandler = new FileHandler(fs as any, root);
 
+    assert.ok(enrichTopicThumbnails.collect);
     await enrichTopicThumbnails.collect(
       {
         "manifests/one": {
@@ -58,6 +60,7 @@ describe("enrichTopicThumbnails", () => {
     await writeFile(topicFile, "thumbnail: https://example.org/manual.jpg\n", "utf-8");
     const fileHandler = new FileHandler(fs as any, root);
 
+    assert.ok(enrichTopicThumbnails.collect);
     await enrichTopicThumbnails.collect(
       {
         "manifests/one": {

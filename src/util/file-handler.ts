@@ -121,7 +121,7 @@ export class FileHandler {
       if (!bytes) throw Object.assign(new Error(`No snapshot file: ${filePath}`), { code: "ENOENT" });
       return JSON.parse(bytes.toString("utf8"));
     }
-    if (!fresh && this.openJsonMap.has(filePath)) {
+    if ((!fresh || this.openJsonChanged.get(filePath)) && this.openJsonMap.has(filePath)) {
       return this.openJsonMap.get(filePath);
     }
 
@@ -205,6 +205,13 @@ export class FileHandler {
     }
 
     this.openJsonChanged.set(filePath, true);
+  }
+
+  async saveBinary(path: string, data: Buffer, producer?: string) {
+    this.claim(path, producer);
+    const filePath = this.resolve(path);
+    this.openBinaryMap.set(filePath, data);
+    this.openBinaryChanged.set(filePath, true);
   }
 
   /** Persist a materialized resource only when its final content changes. */
@@ -299,32 +306,32 @@ export class FileHandler {
       reserved.set(filePath, "generated output");
     }
     const copySources = new Map<string, string>();
+    const copyTrees = new Map<(typeof this.copyTargets)[number], Map<string, string>>();
     const hashableCopies = new Set<string>();
-    const currentCopyTree = new Set<string>();
-    const reserveCopy = (filePath: string, source: string) => {
-      if (currentCopyTree.has(filePath)) return;
+    const reserveCopy = (tree: Map<string, string>, filePath: string, source: string) => {
+      if (tree.has(filePath)) return;
       const existing = reserved.get(filePath);
       if (existing) {
         throw new Error(`Output collision at ${filePath}: ${existing} conflicts with copied file ${source}`);
       }
       reserved.set(filePath, `copied file ${source}`);
       copySources.set(filePath, source);
-      currentCopyTree.add(filePath);
+      tree.set(filePath, source);
     };
-    const reserveCopyTree = async (source: string, destination: string) => {
+    const reserveCopyTree = async (tree: Map<string, string>, source: string, destination: string) => {
       const virtualFile = this.openJsonMap.has(source) || this.openBinaryMap.has(source);
       if (virtualFile) {
-        reserveCopy(destination, source);
+        reserveCopy(tree, destination, source);
         return;
       }
       const stat = await this.fs.promises.stat(source);
       if (!stat.isDirectory()) {
-        reserveCopy(destination, source);
+        reserveCopy(tree, destination, source);
         return;
       }
       const entries = await this.fs.promises.readdir(source, { withFileTypes: true });
       await Promise.all(
-        entries.map((entry) => reserveCopyTree(join(source, entry.name), join(destination, entry.name)))
+        entries.map((entry) => reserveCopyTree(tree, join(source, entry.name), join(destination, entry.name)))
       );
     };
     const virtualCopies = new Map(this.copyTargets.map(({ from }) => [from, [] as string[]]));
@@ -334,11 +341,12 @@ export class FileHandler {
       }
     }
     for (const target of this.copyTargets) {
-      currentCopyTree.clear();
+      const tree = new Map<string, string>();
+      copyTrees.set(target, tree);
       const virtualSources = virtualCopies.get(target.from)!;
-      for (const source of virtualSources) reserveCopy(join(target.to, relative(target.from, source)), source);
+      for (const source of virtualSources) reserveCopy(tree, join(target.to, relative(target.from, source)), source);
       try {
-        await reserveCopyTree(target.from, target.to);
+        await reserveCopyTree(tree, target.from, target.to);
       } catch (error) {
         // A directory containing only buffered files may not exist until writes finish.
         if (
@@ -375,7 +383,8 @@ export class FileHandler {
     started = performance.now();
     // Copy chains retain serial semantics; independent targets can run together.
     if ([...copySources.values()].some((source) => copySources.has(source))) queue.concurrency = 1;
-    for (const { from, to, options } of this.copyTargets) {
+    for (const target of this.copyTargets) {
+      const { from, to, options } = target;
       queue.add(async () => {
         try {
           const json = this.openJsonMap.get(from);
@@ -389,15 +398,11 @@ export class FileHandler {
             }
           }
           await copy(from, to, options);
-          for (const [destination] of copySources) {
-            if (destination === to || destination.startsWith(`${to}${sep}`)) this.writtenFiles.add(destination);
-          }
-          if (hashableCopies.has(to)) {
-            for (const [destination, source] of copySources) {
-              if (destination === to || destination.startsWith(`${to}${sep}`)) {
-                const digest = this.writtenHashes.get(source);
-                if (digest) this.writtenHashes.set(destination, digest);
-              }
+          for (const [destination, source] of copyTrees.get(target)!) {
+            this.writtenFiles.add(destination);
+            if (hashableCopies.has(to)) {
+              const digest = this.writtenHashes.get(source);
+              if (digest) this.writtenHashes.set(destination, digest);
             }
           }
         } catch (err) {

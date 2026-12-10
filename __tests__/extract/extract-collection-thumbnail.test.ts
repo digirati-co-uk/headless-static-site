@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, test } from "vitest";
 import { extractCollectionThumbnail } from "../../src/extract/extract-collection-thumbnail.ts";
 
@@ -51,13 +52,15 @@ describe("extractCollectionThumbnail", () => {
       {}
     );
 
-    expect(response?.temp["collections/root"]).toEqual({
+    const temp = response?.temp["collections/root"];
+    assert.ok(temp);
+    expect(temp).toEqual({
       thumbnail: { id: "https://example.org/thumbs/a.jpg", type: "Image" },
     });
 
     const injected = await extractCollectionThumbnail.injectManifest?.(
       { type: "Collection" } as any,
-      response?.temp["collections/root"],
+      temp,
       {} as any,
       {}
     );

@@ -4,7 +4,7 @@ import objectHash from "object-hash";
 import PQueue from "p-queue";
 import { createCacheResource } from "../../util/cached-resource.ts";
 import { createResourceHandler } from "../../util/create-resource-handler.ts";
-import type { LinkerPreparedData } from "../../util/linker.ts";
+import type { Linker, LinkerPreparedData } from "../../util/linker.ts";
 import type { ActiveResourceJson } from "../../util/store.ts";
 import type { BuildConfig } from "../build.ts";
 
@@ -62,23 +62,22 @@ export async function link(
     allResources.filter((resource) => resource.id).map((resource) => [resource.id, resource])
   );
   const manifests = allResources.filter((resource) => resource.type === "Manifest");
-  const manifestVaults: Record<string, any> = {};
+  const resourceCaches = new Map<ActiveResourceJson, ReturnType<typeof createCacheResource>>();
   const canvasOwnerCache = new Map<string, { manifest: ActiveResourceJson; canvasIndex: number }>();
 
-  async function getManifestObject(manifest: ActiveResourceJson) {
-    if (manifestVaults[manifest.slug]) {
-      return manifestVaults[manifest.slug];
+  function getResourceCache(resource: ActiveResourceJson) {
+    let cached = resourceCaches.get(resource);
+    if (!cached) {
+      cached = createCacheResource({
+        resource,
+        temp: {},
+        resourcePath: join(cacheDir, resource.slug),
+        collections: {},
+        fileHandler: files,
+      });
+      resourceCaches.set(resource, cached);
     }
-    const cachedResource = createCacheResource({
-      resource: manifest,
-      temp: {},
-      resourcePath: join(cacheDir, manifest.slug),
-      collections: {},
-      fileHandler: files,
-    });
-    const manifestResource = await cachedResource.attachVault();
-    manifestVaults[manifest.slug] = manifestResource;
-    return manifestResource;
+    return cached;
   }
 
   async function getCanvasOwner(canvasId: string) {
@@ -87,7 +86,7 @@ export async function link(
     }
 
     for (const manifest of manifests) {
-      const manifestResource = await getManifestObject(manifest);
+      const manifestResource = await getResourceCache(manifest).attachVault();
       const items = manifestResource?.items || [];
       for (let canvasIndex = 0; canvasIndex < items.length; canvasIndex++) {
         const canvas = items[canvasIndex];
@@ -117,24 +116,20 @@ export async function link(
   const linkersCacheDir = join(cacheDir, "_linkers");
   const linkerCacheFiles: Record<string, LinkerCache> = {};
   const linkerConfigs: Record<string, any> = {};
-  const prepareState: Record<
-    string,
-    {
-      data: LinkerPreparedData<any>;
-      hash: string;
-      trackedFiles: Record<string, string>;
-      trackedFilesList: string[];
-    }
-  > = {};
+  const prepareState = new Map<string, ReturnType<typeof prepareLinker>>();
   const linkerCodeHashes: Record<string, string> = {};
 
-  async function getPreparedState(linkerId: string, linker: any, linkerConfig: any) {
-    const configHash = objectHash(linkerConfig || {});
-    const cacheKey = `${linkerId}:${configHash}`;
-    if (prepareState[cacheKey]) {
-      return prepareState[cacheKey];
+  function getPreparedState(linker: Linker, linkerConfig: any, configHash: string) {
+    const cacheKey = `${linker.id}:${configHash}`;
+    let prepared = prepareState.get(cacheKey);
+    if (!prepared) {
+      prepared = prepareLinker(linker, linkerConfig);
+      prepareState.set(cacheKey, prepared);
     }
+    return prepared;
+  }
 
+  async function prepareLinker(linker: Linker, linkerConfig: any) {
     const trackedFiles = new Set<string>();
     const trackFile = (path: string) => {
       trackedFiles.add(files.resolve(path));
@@ -165,18 +160,17 @@ export async function link(
 
     const hash = objectHash({
       config: linkerConfig || {},
-      code: linkerCodeHashes[linkerId] || "",
+      code: linkerCodeHashes[linker.id] || "",
       trackedFiles: trackedFileSignatures,
       data,
     });
 
-    prepareState[cacheKey] = {
+    return {
       data,
       hash,
       trackedFiles: trackedFileSignatures,
       trackedFilesList: Object.keys(trackedFileSignatures),
     };
-    return prepareState[cacheKey];
   }
 
   for (const linker of allLinkers) {
@@ -209,8 +203,9 @@ export async function link(
   let linked = 0;
   let cacheHit = 0;
   const queue = new PQueue({ concurrency: concurrency.link });
+  const failures: unknown[] = [];
   for (const activeResource of allResources) {
-    queue.add(async () => {
+    void queue.add(async () => {
       const storeConfig = config.stores[activeResource.storeId] as any;
       const skipSteps = storeConfig?.skip || [];
       const runSteps = storeConfig?.run;
@@ -245,13 +240,7 @@ export async function link(
         return;
       }
 
-      const cachedResource = createCacheResource({
-        resource: activeResource,
-        temp: {},
-        resourcePath: join(cacheDir, activeResource.slug),
-        collections: {},
-        fileHandler: files,
-      });
+      const cachedResource = getResourceCache(activeResource);
       const resource = await cachedResource.attachVault();
       const builder = await cachedResource.getVaultBuilder();
       const filesDir = join(cacheDir, activeResource.slug, "files");
@@ -274,7 +263,7 @@ export async function link(
         });
         const linkerCache = linkerCacheFiles[linker.id];
         const previousCache = linkerCache.resources[activeResource.slug];
-        const preparedState = await getPreparedState(linker.id, linker, linkerConfig);
+        const preparedState = await getPreparedState(linker, linkerConfig, configHash);
         const preparedForResource =
           preparedState.data.byResourceSlug?.[activeResource.slug] ||
           preparedState.data.byResourceId?.[activeResource.id || ""] ||
@@ -366,10 +355,12 @@ export async function link(
       }
 
       await cachedResource.save();
-    });
+      await cachedResource.saveVault();
+    }).catch((error) => failures.push(error));
   }
 
   await queue.onIdle();
+  if (failures.length) throw failures[0];
 
   for (const linker of allLinkers) {
     await files.saveJson(join(linkersCacheDir, `${linker.id}.json`), linkerCacheFiles[linker.id]);

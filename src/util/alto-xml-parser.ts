@@ -35,8 +35,8 @@ export async function parseSingleCanvasAltoXML(
   const pageHeight = Number.parseInt(pageElement.attributes?.HEIGHT || "0");
 
   // Calculate scaling factors to match canvas dimensions
-  const scaleX = canvas?.w ? canvas.w / pageWidth : 1;
-  const scaleY = canvas?.h ? canvas.h / pageHeight : 1;
+  const scaleX = canvas?.w && pageWidth > 0 ? canvas.w / pageWidth : 1;
+  const scaleY = canvas?.h && pageHeight > 0 ? canvas.h / pageHeight : 1;
 
   const textFragments: Array<{
     group: string;

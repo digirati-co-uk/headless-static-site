@@ -8,7 +8,6 @@ export type ResourceSearchRecords = Map<
   {
     search: Partial<SearchRecordReturn>;
     indices: Record<string, string[]>;
-    indexedRecords: Record<string, any>[];
   }
 >;
 
@@ -19,7 +18,7 @@ export function projectSearchRecord(
 ) {
   const projected = Object.fromEntries(Object.entries(record).filter(([key]) => index.keys.includes(key)));
   for (const key of index.allIndices ? Object.keys(indices) : index.indices || []) {
-    if (indices[key]) projected[`topic_${key}`] = indices[key];
+    if (Object.hasOwn(indices, key)) projected[`topic_${key}`] = indices[key];
   }
   return projected;
 }
@@ -37,7 +36,6 @@ export async function loadResourceSearchRecords(
     records.set(resource.slug, {
       search: structuredClone(await files.loadJson(path)),
       indices: await files.loadJson(join(cacheDir, resource.slug, "indices.json")),
-      indexedRecords: [],
     });
   }
   return records;

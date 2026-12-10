@@ -103,6 +103,8 @@ export interface ProtoResourceDirectory {
 export type ParsedResource = Omit<ProtoResourceDirectory["resource.json"], "id" | "type"> & {
   id?: string;
   type: string;
+  /** Fingerprint of the remote document read during discovery, used for resource-cache validation. */
+  sourceCacheKey?: string;
   subFiles?: string[];
   subResources?: number;
   virtual?: boolean;

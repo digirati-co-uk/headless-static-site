@@ -4,6 +4,7 @@ import micromatch from "micromatch";
 import type { IIIFJSONStore } from "../stores/iiif-json.ts";
 import type { FolderCollectionsConfig } from "../extract/extract-folder-collections.ts";
 import { readFilteredFiles } from "./read-filtered-files.ts";
+import { readIiifFile } from "./read-iiif-file.ts";
 import { rewritePath } from "./rewrite-path.ts";
 import { stringToLang } from "./string-to-lang.ts";
 import type { ParsedResource, StoreApi } from "./store.ts";
@@ -66,11 +67,7 @@ export async function materializeFolderCollections(store: IIIFJSONStore, api: St
     if (sourceSlugs.has(slug) && sidecar) {
       throw new Error(`Both a source collection and a sidecar define ${slug}`);
     }
-    const authored = sidecar
-      ? sidecar.endsWith(".json")
-        ? await api.files.loadJson(sidecar, true)
-        : await api.files.readYaml(sidecar)
-      : {};
+    const authored = sidecar ? await readIiifFile(api.files, sidecar, true) : {};
     const metadata = authored?.["@type"] === "sc:Collection" ? convertPresentation2(authored) : authored;
     if (!metadata || typeof metadata !== "object" || Array.isArray(metadata))
       throw new Error(`Invalid collection metadata in ${sidecar}`);
@@ -121,7 +118,7 @@ export async function materializeFolderCollections(store: IIIFJSONStore, api: St
   const concurrency = api.build.concurrency?.load ?? 4;
   for (let start = 0; start < children.length; start += concurrency) {
     const batch = children.slice(start, start + concurrency);
-    const sources = await Promise.all(batch.map((child) => api.files.loadJson(child.path)));
+    const sources = await Promise.all(batch.map((child) => readIiifFile(api.files, child.path)));
     for (const [index, child] of batch.entries()) {
       const source = sources[index];
       const id = source.id || source["@id"];

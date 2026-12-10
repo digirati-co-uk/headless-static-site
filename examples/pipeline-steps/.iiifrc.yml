@@ -1,0 +1,18 @@
+server:
+  url: https://example.test/iiif
+builtInScripts:
+  - extract-search-record
+  - canvas-thumbnail
+run:
+  - extract-search-record
+  - canvas-thumbnail
+stores:
+  local:
+    type: iiif-json
+    path: fixtures
+    base: fixtures
+    pattern: "*.json"
+search:
+  indexNames: [manifests]
+output:
+  includeCanvasIndex: true

@@ -16,7 +16,7 @@ export const extractPartOfCollection: Extraction<any, TempExtraction> = {
   async handler(resource, api, config) {
     if (resource.type === "Collection") {
       // Mapping of collection -> manifest
-      const manifestIds = api.resource.items.map((item: any) => item.id);
+      const manifestIds = (api.resource.items || []).map((item: any) => item.id);
       return {
         temp: {
           type: "Collection",
@@ -46,13 +46,13 @@ export const extractPartOfCollection: Extraction<any, TempExtraction> = {
 
   async collect(temp, api, config) {
     const items = Object.entries(temp);
-    const manifestMapping: Record<string, string> = {};
+    const manifestMapping = new Map<string, string>();
     const manifestIsInCollection: Record<string, Array<{ id: string; slug: string; label?: any }>> = {};
 
     for (const [slug, mapping] of items) {
       if (mapping.type === "Manifest") {
         // Create a mapping of manifest.id -> slug
-        manifestMapping[mapping.idMapping.id] = slug;
+        manifestMapping.set(mapping.idMapping.id, slug);
       }
     }
 
@@ -65,7 +65,8 @@ export const extractPartOfCollection: Extraction<any, TempExtraction> = {
             collectionId = api.build.makeId({ type: "Collection", slug });
           }
           for (const manifestId of manifestIds) {
-            const manifestSlug = manifestMapping[manifestId];
+            const manifestSlug = manifestMapping.get(manifestId);
+            if (manifestSlug === undefined) continue;
             manifestIsInCollection[manifestSlug] = manifestIsInCollection[manifestSlug] || [];
             manifestIsInCollection[manifestSlug].push({
               id: collectionId,
@@ -83,7 +84,7 @@ export const extractPartOfCollection: Extraction<any, TempExtraction> = {
   },
 
   async injectManifest(resource, temp, api, config) {
-    if (temp.length === 0) {
+    if (!temp?.length) {
       return {};
     }
 

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -68,6 +68,75 @@ test("emits canonical paginated metadata without saved manifests and refreshes c
     expect((await readMeta("root"))["hss:runtime"].children).toEqual([]);
     await expect(readMeta("child")).rejects.toMatchObject({ code: "ENOENT" });
     await validateBuildOutput(output, { sha256: true });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("refreshes remote and URL-only memory resources while preserving a disk override across cached builds", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "hss-remote-sources-"));
+  const origin = "https://upstream.example";
+  const sources = ["remote", "memory", "overridden"];
+  const received: string[] = [];
+  let edition = 1;
+  const manifest = (name: string, label: string) => ({
+    id: `${origin}/${name}`,
+    type: "Manifest",
+    label: { en: [label] },
+    items: [],
+  });
+  const request: typeof fetch = async (input) => {
+    const name = new URL(input as string).pathname.slice(1);
+    if (!sources.includes(name)) throw new Error(`Unexpected fetch ${input}`);
+    received.push(name);
+    return new Response(JSON.stringify(manifest(name, `Edition ${edition}`)));
+  };
+  const output = join(cwd, ".iiif/build");
+  const read = async (path: string) => JSON.parse(await readFile(join(output, path), "utf8"));
+  try {
+    await mkdir(join(cwd, "overrides/overridden"), { recursive: true });
+    await writeFile(join(cwd, "overrides/overridden.json"), JSON.stringify(manifest("overridden", "Local title")));
+    await writeFile(join(cwd, "overrides/overridden/notes.json"), JSON.stringify({ notes: ["Local notes"] }));
+    const customConfig = {
+      server: { url: "https://published.example/iiif" },
+      run: ["extract-runtime-hints"],
+      stores: {
+        remote: {
+          type: "iiif-remote" as const,
+          url: `${origin}/remote`,
+          saveManifests: true,
+          network: { minDelayMs: 0 },
+        },
+        override: {
+          type: "iiif-remote" as const,
+          url: `${origin}/overridden`,
+          overrides: "./overrides",
+          network: { minDelayMs: 0 },
+        },
+        memory: {
+          type: "iiif-memory" as const,
+          inputs: [{ url: `${origin}/memory`, saveToDisk: true }],
+        },
+      },
+    };
+    const run = (cache: boolean) =>
+      build({ cwd, cache, networkCache: false, prefetch: false, emit: true, ui: false }, defaultBuiltIns, {
+        customConfig,
+        fetch: request,
+      });
+
+    for (const cache of [false, true]) {
+      received.length = 0;
+      await run(cache);
+      for (const name of ["remote", "memory"]) {
+        expect((await read(`${name}/manifest.json`)).label).toEqual({ en: [`Edition ${edition}`] });
+      }
+      expect((await read("overridden/manifest.json")).label).toEqual({ en: ["Local title"] });
+      expect(await read("overridden/notes.json")).toEqual({ notes: ["Local notes"] });
+      expect(received.sort()).toEqual([...sources].sort());
+      await validateBuildOutput(output, { sha256: true });
+      edition++;
+    }
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }

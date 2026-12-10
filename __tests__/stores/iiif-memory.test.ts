@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, test, vi } from "vitest";
 import { IIIFMemoryStore } from "../../src/stores/iiif-memory.ts";
 
@@ -44,6 +45,7 @@ describe("IIIFMemoryStore", () => {
       inputs: [{ resource: { id: "item", type: "Manifest", items: [] }, inputKey: "current" }],
     };
     const loaded = await IIIFMemoryStore.load(store, resource, "", api());
+    assert.ok(loaded);
 
     await expect(IIIFMemoryStore.invalidate(store, resource, loaded["caches.json"])).resolves.toBe(false);
     await expect(

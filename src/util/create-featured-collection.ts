@@ -1,4 +1,4 @@
-import type { Collection } from "@iiif/presentation-3";
+import type { InternationalString } from "@iiif/presentation-3";
 import type { IIIFRC } from "./get-config.ts";
 import { createCollection } from "./create-collection.ts";
 
@@ -10,7 +10,7 @@ export function createFeaturedCollection(
   resources: Record<string, any>,
   collectionItems: Record<string, any[]>,
   finalize: { order?: boolean; thumbnail?: boolean } = {}
-) {
+): ReturnType<typeof createCollection> & { items: ReturnType<typeof hydrateCollectionItems>; "hss:totalItems": number } {
   if (!config || typeof config !== "object" || Array.isArray(config)) {
     throw new Error("collections.featured must be an object");
   }
@@ -29,7 +29,7 @@ export function createFeaturedCollection(
       )
       .sort((a, b) => {
         if (finalize.order) return 0;
-        const label = (slug: string) => String(Object.values(resources[slug].label || {})[0]?.[0] || slug);
+        const label = (slug: string) => String(Object.values<InternationalString[string]>(resources[slug].label || {})[0]?.[0] || slug);
         return label(a).localeCompare(label(b)) || a.localeCompare(b);
       });
   if (new Set(selected).size !== selected.length) throw new Error("Duplicate slug in collections.featured.items");
@@ -47,5 +47,5 @@ export function createFeaturedCollection(
     ...createCollection({ label: "Featured collections", ...metadata, configUrl, slug: "featured" }),
     items: hydrateCollectionItems(sections, resources, collectionItems, !finalize.thumbnail),
     "hss:totalItems": sections.length,
-  } as Collection;
+  };
 }

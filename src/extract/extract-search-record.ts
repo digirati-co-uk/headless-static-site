@@ -42,13 +42,11 @@ export const extractSearchRecord: Extraction = {
     const description = resource.vault?.get<any>(resource.id) || api.resource;
     const plaintext = (description.metadata || []).map((i: any) => getValue(i.value)).join(" ");
     return {
-      meta: {
-        searchTime: performance.now() - startTime,
-      },
+      meta: api.build?.options.debug ? { searchTime: performance.now() - startTime } : undefined,
       search: {
         indexes: ["manifests"],
         record: {
-          id: btoa(id),
+          id: /^[\u0000-\u00ff]*$/.test(id) ? btoa(id) : `_${Buffer.from(id).toString("base64url")}`,
           type: resource.type,
           slug: resource.slug,
           label: getValue(description.label),

@@ -1,10 +1,11 @@
 import { join, relative } from "node:path";
 
-export function rewritePath(config: { base?: string; destination?: string }) {
+export function rewritePath(config: { base?: string; destination?: string; path?: string }) {
+  const base = config.base || (config.destination && config.path);
   return (inputPath: string) => {
     let currentPath = inputPath;
-    if (config.base) {
-      currentPath = relative(config.base, currentPath);
+    if (base) {
+      currentPath = relative(base, currentPath);
     }
 
     if (config.destination) {

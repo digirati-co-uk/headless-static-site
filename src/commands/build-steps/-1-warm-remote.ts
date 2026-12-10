@@ -36,7 +36,7 @@ export async function warmRemoteStores(
   state: WarmCacheState,
   progress?: BuildProgressCallbacks
 ): Promise<WarmStats> {
-  const { stores, config, requestCacheDir, options } = buildConfig;
+  const { stores, config, files, requestCacheDir, options } = buildConfig;
   const stats: WarmStats = {
     stores: 0,
     urls: 0,
@@ -58,7 +58,7 @@ export async function warmRemoteStores(
         ? state.storeRequestCaches[storeId]
         : createStoreRequestCache(
             storeId,
-            requestCacheDir,
+            files?.resolve(requestCacheDir) ?? requestCacheDir,
             !useNetworkCache,
             undefined,
             network,

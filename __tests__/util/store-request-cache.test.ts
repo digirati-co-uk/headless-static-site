@@ -163,4 +163,25 @@ describe("store request cache", () => {
     expect(second).toEqual({ value: 5 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  test("a missing resource can recover after a new cache session", async () => {
+    cacheDir = await mkdtemp(join(tmpdir(), "iiif-hss-request-cache-"));
+    const url = "https://example.org/published-later.json";
+    const latest = { id: url, type: "Manifest" };
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json(latest));
+    const first = createStoreRequestCache("store", cacheDir, false, undefined, undefined, undefined, request);
+    expect(await first.fetch(url)).toEqual({});
+    expect(await first.getKey(url)).toBeNull();
+
+    // Also bypass the payload written by older versions for this response.
+    const path = getCachePath(cacheDir, "store", url);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "{}");
+    const later = createStoreRequestCache("store", cacheDir, false, undefined, undefined, undefined, request);
+    expect(await later.fetch(url)).toEqual(latest);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(latest);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
 });

@@ -5,7 +5,7 @@ import { expect, test } from "vitest";
 import { build, defaultBuiltIns } from "../../src/commands/build.ts";
 
 async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "hss-composable-"));
+  const root = await mkdtemp(join(tmpdir(), ".hss-composable-"));
   const write = async (path: string, value: any) => {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), typeof value === "string" ? value : JSON.stringify(value));

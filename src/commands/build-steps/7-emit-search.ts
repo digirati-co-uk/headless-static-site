@@ -9,14 +9,11 @@ export async function emitSearch(
   allIndices: Record<string, string[]> | undefined,
   { files, buildDir, options, search }: BuildConfig
 ) {
-  // Replace only resource contributions; canvas records retain their existing ownership.
-  const previous = new Set([...records.values()].flatMap((entry) => entry.indexedRecords));
-  for (const index of Object.values(searchIndexes || {}))
-    index.records = index.records.filter((record) => !previous.has(record));
+  // Resource records are projected after finalizers have applied their changes.
   for (const [slug, entry] of records) {
     for (const name of entry.search.indexes || []) {
-      const index = searchIndexes?.[name];
-      if (!index || !entry.search.record) continue;
+      if (!searchIndexes || !Object.hasOwn(searchIndexes, name) || !entry.search.record) continue;
+      const index = searchIndexes[name];
       const projected = projectSearchRecord(entry.search.record, index, entry.indices);
       if (Object.keys(projected).length) index.records.push(projected);
     }
@@ -39,21 +36,19 @@ export async function emitSearch(
       const mapping = join(searchRoot, `${index}.mapping.json`);
       const indiciesToAddToIndex = searchIndex.allIndices ? allIndiciesKeys : searchIndex.indices || [];
 
-      // Need to add dynamic indices.
+      const fields = [...searchIndex.schema.fields];
+      const fieldNames = new Set(fields.map((field) => field.name));
       for (const indicesToAdd of indiciesToAddToIndex) {
-        if (allIndices?.[indicesToAdd]) {
-          searchIndex.schema.fields.push({
-            name: `topic_${indicesToAdd}`,
-            type: "string[]",
-            facet: true,
-            optional: true,
-          });
-        }
+        const name = `topic_${indicesToAdd}`;
+        if (!allIndices || !Object.hasOwn(allIndices, indicesToAdd) || fieldNames.has(name)) continue;
+        fields.push({ name, type: "string[]", facet: true, optional: true });
+        fieldNames.add(name);
       }
 
       await writeJson(schema, {
         name: index,
         ...searchIndex.schema,
+        fields,
       });
       if (searchIndex.emitCombined !== false) {
         await files.writeFile(
@@ -71,7 +66,7 @@ export async function emitSearch(
         idStrategy: "resource-id",
         schema: `meta/search/${index}.schema.json`,
         data: searchIndex.emitCombined === false ? undefined : `meta/search/${index}.jsonl`,
-        facets: searchIndex.schema.fields.filter((field) => field.facet).map((field) => field.name),
+        facets: fields.filter((field) => field.facet).map((field) => field.name),
         canvasRegistry: "meta/canvas-search-index.json",
       });
     }

@@ -92,6 +92,7 @@ describe("build indices", () => {
     const topicsDir = join(testDir, "content", "topics");
 
     const files = {
+      exists: fs.existsSync,
       async writeFile(path: string, content: string) {
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, content);
@@ -153,6 +154,7 @@ describe("build indices", () => {
   test("rejects topic type normalization collisions", async () => {
     testDir = await mkdtemp(join(tmpdir(), "iiif-hss-topic-collision-"));
     const files = {
+      exists: fs.existsSync,
       async writeFile(path: string, content: string) {
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, content);
@@ -233,6 +235,7 @@ describe("build indices", () => {
     testDir = await mkdtemp(join(tmpdir(), "iiif-hss-topic-paths-"));
     const buildDir = join(testDir, "build");
     const files = {
+      exists: fs.existsSync,
       async writeFile(path: string, content: string) {
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, content);

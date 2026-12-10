@@ -1,5 +1,4 @@
 import type { CollectionOrder } from "../../util/finalize-collection.ts";
-import fs from "node:fs";
 import { dirname, join } from "node:path";
 import type { Collection, InternationalString } from "@iiif/presentation-3";
 import slug from "slug";
@@ -22,7 +21,7 @@ export async function indices(
     editable,
     overrides,
     collections,
-    allIndices,
+    allIndices = {},
   }: {
     allResources: Array<ActiveResourceJson>;
     indexCollection?: Record<string, any>;
@@ -40,7 +39,7 @@ export async function indices(
   },
   { options, configUrl, buildDir, config, cacheDir, topicsDir, collectionRewrites, files, trace, lateCollectionOrdering, lateCollectionThumbnails, collectionOrder = new Map<string, CollectionOrder>() }: BuildConfig
 ) {
-  if (options.exact || options.stores?.length) {
+  if (options.emit === false || options.exact || options.stores?.length) {
     return;
   }
 
@@ -80,7 +79,8 @@ export async function indices(
   function getLabel(item: any) {
     const label = item?.label;
     if (typeof label === "string") return label;
-    return String(Object.values(label || {})[0]?.[0] || item?.["hss:slug"] || "");
+    const values = Object.values(label || {}).find(Array.isArray);
+    return String(values?.[0] || item?.["hss:slug"] || "");
   }
   const folderCollectionsConfig = (config.config?.["folder-collections"] || {}) as {
     labelStrategy?: "folderName" | "metadata" | "customMap";
@@ -121,7 +121,7 @@ export async function indices(
         ];
 
         for (const candidate of candidates) {
-          if (!fs.existsSync(candidate)) {
+          if (!files.exists(candidate)) {
             continue;
           }
           const loaded = await files.readYaml(candidate);
@@ -136,11 +136,15 @@ export async function indices(
   }
 
   if (collections && indexCollection) {
+    const materializedFolders = new Set(allResources.flatMap((resource) =>
+      resource.virtual && resource.type === "Collection" && resource.source.type === "disk"
+        ? [resource.source.relativePath]
+        : []
+    ));
     const collectionSlugs = Object.keys(collections).sort();
     for (const originalCollectionSlug of collectionSlugs) {
       // Disk folder resources already passed through extraction and enrichment.
-      if (allResources.some((resource) => resource.virtual && resource.type === "Collection" &&
-        resource.source.type === "disk" && resource.source.relativePath === originalCollectionSlug)) continue;
+      if (materializedFolders.has(originalCollectionSlug)) continue;
       const manifestSlugs = collections[originalCollectionSlug];
       let collectionSlug = originalCollectionSlug; // @todo rewrite
       if (!collectionSlug.startsWith("collections/")) {
@@ -184,20 +188,17 @@ export async function indices(
     }
   }
 
-  const indexMap: Record<string, Record<string, string[]>> = {};
-  for (const resource of allResources) {
+  const indexMap: Record<string, Record<string, string[]>> = Object.create(null);
+  for (const resource of resourcesBySlug.values()) {
     const indices = join(cacheDir, resource.slug, "indices.json");
     const file = await readJson(indices);
     const subjectTypes = Object.keys(file).sort();
     for (const subjectType of subjectTypes) {
-      indexMap[subjectType] = indexMap[subjectType] || {};
-      for (const subject of [...file[subjectType]].sort()) {
-        indexMap[subjectType][subject] = indexMap[subjectType][subject] || [];
-        // const indices = file[subjectType][subject];
-        if (indexMap[subjectType][subject].includes(resource.slug)) {
-          continue;
-        }
-        indexMap[subjectType][subject].push(resource.slug);
+      if (!subjectType.trim()) continue;
+      indexMap[subjectType] ||= Object.create(null);
+      for (const subject of [...new Set<string>(file[subjectType])].sort()) {
+        if (typeof subject !== "string" || !subject.trim()) continue;
+        (indexMap[subjectType][subject] ||= []).push(resource.slug);
       }
     }
   }
@@ -233,7 +234,7 @@ export async function indices(
 
       let baseTopicTypeMeta = {};
       const topicTypeMetaDisk = join(topicsDir, topicTypeId, "_meta.yaml");
-      if (fs.existsSync(topicTypeMetaDisk)) {
+      if (files.exists(topicTypeMetaDisk)) {
         baseTopicTypeMeta = (await files.readYaml(topicTypeMetaDisk)) || {};
       }
       const topicTypeMeta = Object.assign(
@@ -272,7 +273,7 @@ export async function indices(
         const topic = [...new Set(labels.flatMap((label) => topicType[label]))];
         const topicMetaDisk = join(topicsDir, topicTypeId, `${topicId}.yaml`);
         let baseMeta = {};
-        if (fs.existsSync(topicMetaDisk)) {
+        if (files.exists(topicMetaDisk)) {
           baseMeta = (await files.readYaml(topicMetaDisk)) || {};
         }
 
@@ -286,7 +287,7 @@ export async function indices(
           baseMeta
         );
         if (options.topics) {
-          await fs.promises.mkdir(join(topicsDir, topicTypeId), { recursive: true });
+          await files.mkdir(join(topicsDir, topicTypeId));
           await write(topicMetaDisk, stringify(topicMeta));
         }
 
@@ -361,7 +362,7 @@ export async function indices(
       ]
     : [];
 
-  if (manifestCollection) {
+  if (manifestCollection && indexCollection) {
     const manifestCollectionJson = createCollection({
       label: "Manifests",
       ...(config.collections?.manifests || {}),
@@ -379,7 +380,7 @@ export async function indices(
     await writeJson(join(buildDir, "manifests", "collection.json"), manifestCollectionJson, "source");
   }
 
-  if (storeCollections) {
+  if (storeCollections && indexCollection) {
     await files.mkdir(join(buildDir, "stores"));
     const storeCollectionSnippets: Collection[] = [];
     const storeCollectionsJson = Object.entries(storeCollections)
@@ -403,16 +404,17 @@ export async function indices(
         }, "source");
       });
 
+    const { stores: storesConfig, ...collectionsConfig } = config.collections?.collections || {};
     const topLevelCollectionJson = createCollection({
       label: "Collections",
-      ...(config.collections?.collections || {}),
+      ...collectionsConfig,
       slug: "collections",
       configUrl,
     }) as Collection;
 
     const storeCollectionsCollectionJson = createCollection({
       label: "Stores",
-      ...(config.collections?.collections?.stores || {}),
+      ...storesConfig,
       slug: "collections/stores",
       configUrl,
     }) as Collection;

@@ -1,24 +1,13 @@
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { Vault, createThumbnailHelper } from "@iiif/helpers";
 import { emptyCollection, emptyManifest } from "@iiif/parser";
 import type { Canvas, Collection, Manifest } from "@iiif/presentation-3";
 import PQueue from "p-queue";
 import { getValue } from "../../extract/extract-label-string.ts";
 import type { CanvasSearchIndex, CanvasSearchIndexFile } from "../../util/enrich.ts";
-import { isEmpty } from "../../util/is-empty.ts";
 import { makeProgressBar } from "../../util/make-progress-bar.ts";
 import type { ActiveResourceJson } from "../../util/store.ts";
 import type { BuildConfig } from "../build.ts";
-import type { extract } from "./2-extract.ts";
-import type { enrich } from "./3-enrich.ts";
-
-function listRelativeFiles(directory: string, prefix = ""): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
-    return entry.isDirectory() ? listRelativeFiles(join(directory, entry.name), path) : [path];
-  });
-}
 
 export async function emit(
   {
@@ -47,6 +36,7 @@ export async function emit(
   const queue = new PQueue({ concurrency: concurrency.emit });
   const canvasQueue = new PQueue({ autoStart: false, concurrency: concurrency.emitCanvas });
   const canvasSearchIndexFile: CanvasSearchIndexFile = {};
+  const failures: unknown[] = [];
   const siteMap: Record<
     string,
     {
@@ -83,12 +73,48 @@ export async function emit(
     return id;
   };
 
-  const filesDir = join(cacheDir, "files");
-  if (files.dirExists(filesDir) && !files.dirIsEmpty(filesDir)) {
-    files.copy(filesDir, buildDir, { overwrite: true });
+  // Include pending JSON contributions before FileHandler flushes them to disk.
+  const cacheRoot = files.resolve(cacheDir);
+  const bufferedEntries = new Map<string, Map<string, boolean>>();
+  for (const [path, changed] of files.openJsonChanged) {
+    if (!changed || !path.startsWith(`${cacheRoot}${sep}`)) continue;
+    let directory = false;
+    for (let child = path; child !== cacheRoot; child = dirname(child)) {
+      const parent = dirname(child);
+      const entries = bufferedEntries.get(parent) || new Map<string, boolean>();
+      if (entries.has(basename(child))) break;
+      entries.set(basename(child), directory);
+      bufferedEntries.set(parent, entries);
+      directory = true;
+    }
   }
 
-  const indexCollection: Record<string, any> = {};
+  function hasEntries(path: string) {
+    const directory = files.resolve(path);
+    return bufferedEntries.has(directory) ||
+      (files.dirExists(directory) && files.fs.readdirSync(directory).length > 0);
+  }
+  function readEntries(path: string) {
+    const directory = files.resolve(path);
+    const entries = new Map(bufferedEntries.get(directory));
+    if (files.dirExists(directory)) {
+      for (const entry of files.fs.readdirSync(directory, { withFileTypes: true })) {
+        entries.set(entry.name, entry.isDirectory());
+      }
+    }
+    return entries;
+  }
+  function listRelativeFiles(directory: string, prefix = ""): string[] {
+    return [...readEntries(directory)].flatMap(([name, isDirectory]) => {
+      const path = prefix ? `${prefix}/${name}` : name;
+      return isDirectory ? listRelativeFiles(join(directory, name), path) : [path];
+    });
+  }
+
+  const filesDir = join(cacheDir, "files");
+  if (hasEntries(filesDir)) files.copy(filesDir, buildDir, { overwrite: true });
+
+  const indexCollection: Record<string, any> = Object.create(null);
   const collectionItems: Record<string, any[]> = {};
   const storeCollections: Record<string, Array<any>> = {};
   const manifestCollection: any[] = [];
@@ -163,7 +189,7 @@ export async function emit(
       const { slug } = manifest;
       const manifestBuildDirectory = join(buildDir, slug);
 
-      queue.add(async () => {
+      void queue.add(async () => {
         const extension = manifest.type === "Manifest" ? "manifest.json" : "collection.json";
         const url = manifest.saveToDisk ? `${configUrl}/${slug}/${extension}` : manifest.path;
 
@@ -402,9 +428,7 @@ export async function emit(
             const canvasCacheDirectory = join(cacheDir, manifest.slug, "canvases", String(position));
             const canvasFilesDirectory = join(canvasCacheDirectory, "files");
             const outputPrefix = `canvases/${position}`;
-            const artifactFiles = files.dirExists(canvasFilesDirectory)
-              ? listRelativeFiles(files.resolve(canvasFilesDirectory)).map((path) => `${outputPrefix}/${path}`)
-              : [];
+            const artifactFiles = listRelativeFiles(canvasFilesDirectory).map((path) => `${outputPrefix}/${path}`);
             const searchEntries: any[] = [];
             for (const [index, details] of Object.entries(canvasSearchIndex?.[manifest.slug] || {})) {
               if (details.records.length) {
@@ -412,7 +436,7 @@ export async function emit(
               }
               searchEntries.push(
                 ...details.remoteRecords
-                  .filter((record) => record.canvasIndex === position || record.canvas === canvas.id)
+                  .filter((record) => record.canvasIndex === position)
                   .map((record) => ({
                     index,
                     type: "remote",
@@ -491,20 +515,21 @@ export async function emit(
 
         // 4. Copy the contents of `files/`
         const filesDir = join(cacheDir, manifest.slug, "files");
-        if (existsSync(filesDir) && !isEmpty(filesDir)) {
+        if (hasEntries(filesDir)) {
           files.copy(filesDir, manifestBuildDirectory, { overwrite: true });
         }
 
         progress.increment();
-      });
+      }).catch((error) => failures.push(error));
 
       // Canvases.
-      canvasQueue.add(async () => {
+      void canvasQueue.add(async () => {
         const canvasesDir = join(cacheDir, manifest.slug, "canvases");
-        if (files.dirExists(canvasesDir)) {
+        const canvases = readEntries(canvasesDir);
+        if (canvases.size) {
           siteMap[manifest.slug].hasCanvasData = true;
-          const canvasList = readdirSync(canvasesDir);
-          for (const canvasIndex of canvasList) {
+          for (const [canvasIndex, isDirectory] of canvases) {
+            if (!isDirectory) continue;
             const canvasDir = join(canvasesDir, canvasIndex);
             const metaFile = join(canvasDir, "meta.json");
             const canvasBuildDirectory = join(manifestBuildDirectory, "canvases", canvasIndex);
@@ -513,7 +538,7 @@ export async function emit(
               files.copy(join(canvasDir, "meta.json"), join(canvasBuildDirectory, "meta.json"), { overwrite: true });
             }
             const filesDir = join(canvasesDir, canvasIndex, "files");
-            if (files.exists(filesDir) && !isEmpty(filesDir)) {
+            if (hasEntries(filesDir)) {
               files.copy(filesDir, canvasBuildDirectory, { overwrite: true });
             }
 
@@ -522,9 +547,14 @@ export async function emit(
         } else {
           progress.increment(manifest.subResources || 0);
         }
-      });
+      }).catch((error) => failures.push(error));
     }
     await queue.onIdle();
+    if (failures.length) {
+      canvasQueue.clear();
+      progress.stop();
+      throw failures[0];
+    }
     if (iteration === 0) {
       stats.manifests = Date.now() - start;
     }
@@ -561,6 +591,7 @@ export async function emit(
   await canvasQueue.onIdle();
   stats.canvases = Date.now() - startCanvases;
   progress.stop();
+  if (failures.length) throw failures[0];
 
   stats.total = Date.now() - start;
 

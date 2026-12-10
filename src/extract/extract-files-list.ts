@@ -5,13 +5,13 @@ import type { Extraction } from "../util/extract.ts";
 
 export const extractFilesList: Extraction<{
   fileTemplates: Record<string, any>;
+  resourceTypes?: ("Manifest" | "Canvas")[];
 }> = {
   id: "extract-files-list",
   name: "Extract files list",
   types: ["Manifest", "Canvas"],
-  async invalidate(canvas, api) {
-    const cache = await api.caches.value;
-    return !cache.dims;
+  async invalidate(resource, _api, config) {
+    return !config.resourceTypes || config.resourceTypes.includes(resource.type as "Manifest" | "Canvas");
   },
   async handler(manifest, api, config) {
     const filesDir = api.filesDir;
@@ -20,7 +20,7 @@ export const extractFilesList: Extraction<{
     if (filesExist) {
       const files = await fs.readdir(filesDir, { recursive: true });
       const filtered = files.filter((file) => {
-        if (file.startsWith(".")) {
+        if (file.split(/[\\/]/).some((part) => part.startsWith("."))) {
           return false;
         }
 
@@ -33,7 +33,7 @@ export const extractFilesList: Extraction<{
 
       if (config.fileTemplates) {
         const filesDetail: Record<string, any> = {};
-        for (const file of files) {
+        for (const file of filtered) {
           const fileName = file.split("/").pop() || file;
           if (!fileName) continue;
           const detail = config.fileTemplates[fileName];

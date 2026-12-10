@@ -7,7 +7,6 @@ import { createResourceHandler } from "../../util/create-resource-handler.ts";
 import type { CanvasSearchIndex, Enrichment } from "../../util/enrich.ts";
 import type { RemoteRecordLink, SearchIndexes, SearchRecordReturn } from "../../util/extract.ts";
 import { makeProgressBar } from "../../util/make-progress-bar.ts";
-import { mergeIndices } from "../../util/merge-indices.ts";
 import { createStoreRequestCache } from "../../util/store-request-cache.ts";
 import type { ActiveResourceJson } from "../../util/store.ts";
 import type { BuildConfig } from "../build.ts";
@@ -20,12 +19,11 @@ export async function enrich(
   const {
     options,
     config,
-    log,
     cacheDir,
     canvasEnrichment,
     manifestEnrichment,
     collectionEnrichment,
-    allEnrichments,
+    allEnrichments: configuredEnrichments,
     requestCacheDir,
     files,
     search,
@@ -36,10 +34,7 @@ export async function enrich(
   const start = performance.now();
   const queue = new PQueue({ concurrency: concurrency.enrich });
 
-  if (!options.enrich) {
-    return {};
-  }
-
+  const allEnrichments = options.enrich ? configuredEnrichments : [];
   const stats = {
     configiure: {} as Record<string, number>,
     run: {} as Record<string, number>,
@@ -67,12 +62,14 @@ export async function enrich(
 
   const canvasSearchIndex: CanvasSearchIndex = {};
   const resourceSearchRecords: ResourceSearchRecords = new Map();
+  const hasCanvasExtractionSearch = search.indexes.length > 0 &&
+    buildConfig.allExtractions.some((step) => step.types.includes("Canvas") && step.search);
 
   function addToSearchIndex(search: Partial<SearchRecordReturn>, indices: Record<string, string[]>) {
     const result: Array<{ index: string; record?: any; remoteRecords?: RemoteRecordLink[] }> = [];
     if (search.indexes && search.record) {
       for (const index of search.indexes) {
-        if (searchIndexes[index]) {
+        if (Object.hasOwn(searchIndexes, index)) {
           const record = projectSearchRecord(search.record, searchIndexes[index], indices);
           if (search.remoteRecords?.[index]) {
             result.push({ index, remoteRecords: search.remoteRecords?.[index] });
@@ -87,10 +84,13 @@ export async function enrich(
     return result;
   }
 
-  // All indcies found.
-  const allIndices: Record<string, string[]> = {};
+  const indexValues = new Map<string, Set<string>>();
   function recordIndices(indices: Record<string, string[]>) {
-    mergeIndices(allIndices, indices);
+    for (const [index, values] of Object.entries(indices)) {
+      const unique = indexValues.get(index) || new Set<string>();
+      for (const value of values) unique.add(value);
+      indexValues.set(index, unique);
+    }
   }
 
   const enrichmentConfigs: Record<string, any> = {};
@@ -109,7 +109,6 @@ export async function enrich(
     }
   }
 
-  let savingFiles: Promise<any>[] = [];
   let totalResources = allResources.length;
   for (const resource of allResources) {
     totalResources += resource.subResources || 0;
@@ -119,7 +118,7 @@ export async function enrich(
   const useNetworkCache = options.networkCache ?? true;
   const requestCache = createStoreRequestCache(
     "_enrich",
-    requestCacheDir,
+    files.resolve(requestCacheDir),
     !useNetworkCache,
     undefined,
     buildConfig.network,
@@ -135,11 +134,6 @@ export async function enrich(
   const processManifest = async (manifest: ActiveResourceJson) => {
     trace?.startEnrich(manifest);
 
-    if (!manifest.vault) {
-      progress.increment(1 + (manifest.subResources || 0));
-      trace?.endEnrich(manifest);
-      return;
-    }
     const resourceStoreConfig = config.stores[manifest.storeId] || {};
     const skipSteps = resourceStoreConfig.skip || [];
     const runSteps = resourceStoreConfig.run;
@@ -152,42 +146,29 @@ export async function enrich(
       fileHandler: files,
     });
 
-    const resource = await cachedResource.attachVault();
-    const builder = await cachedResource.getVaultBuilder();
-
-    let enrichmentList = manifest.type === "Manifest" ? manifestEnrichment : collectionEnrichment;
-
-    // Add extra steps that might not be in already.
-    if (runSteps) {
-      // Need to make a copy in this case.
-      enrichmentList = [...enrichmentList];
-      for (const step of runSteps) {
-        const found = allEnrichments.find((e) => e.id === step);
-        if (found?.types.includes(manifest.type) && !enrichmentList.includes(found)) {
-          enrichmentList.push(found);
-        }
-      }
-
-      // order by enrichment list.
-      enrichmentList = enrichmentList.sort((a: any, b: any) => {
-        const aIndex = runSteps.indexOf(a.id);
-        const bIndex = runSteps.indexOf(b.id);
-        if (aIndex === -1 && bIndex === -1) {
-          return 0;
-        }
-        if (aIndex === -1) {
-          return 1;
-        }
-        if (bIndex === -1) {
-          return -1;
-        }
-        return aIndex - bIndex;
-      });
+    function selectEnrichments(steps: Enrichment[], type: string) {
+      if (!options.enrich) return [];
+      const globalSteps = steps.filter((step) => !skipSteps.includes(step.id));
+      if (!runSteps) return globalSteps;
+      const storeSteps = runSteps
+        .map((id) => allEnrichments.find((step) => step.id === id && step.types.includes(type)))
+        .filter((step): step is Enrichment => step !== undefined && !skipSteps.includes(step.id));
+      return [...new Set([...storeSteps, ...globalSteps])];
     }
 
+    const enrichmentList = selectEnrichments(
+      manifest.type === "Manifest" ? manifestEnrichment : collectionEnrichment,
+      manifest.type
+    );
+    const canvasEnrichmentSteps = manifest.type === "Manifest" ? selectEnrichments(canvasEnrichment, "Canvas") : [];
+
+    const filesDir = cachedResource.filesDir;
+    let builder: ReturnType<typeof cachedResource.getVaultBuilder> | undefined;
+    const getBuilder = () => builder ||= cachedResource.getVaultBuilder();
     const runEnrichment = async (enrichment: Enrichment) => {
+      const resource = await cachedResource.attachVault();
+      const builder = await getBuilder();
       const startTime = performance.now();
-      const filesDir = join(cacheDir, manifest.slug, "files");
       const resourceFiles = createResourceHandler(filesDir, files, `enrichment:${enrichment.id}`);
       const storeConfig = enrichmentConfigs[enrichment.id] || {};
       const enrichmentConfig = Object.assign({}, storeConfig, resourceStoreConfig.config?.[enrichment.id] || {});
@@ -200,7 +181,10 @@ export async function enrich(
             caches: cachedResource.caches,
             resource,
             config,
+            build: buildConfig,
             files: filesDir,
+            filesDir,
+            fetch: buildConfig.fetch,
             resourceFiles,
             fileHandler: files,
           },
@@ -220,9 +204,11 @@ export async function enrich(
           caches: cachedResource.caches,
           searchRecord: cachedResource.searchRecord,
           config,
+          build: buildConfig,
           builder,
           resource,
           files: filesDir,
+          filesDir,
           requestCache,
           fileHandler: files,
           resourceFiles,
@@ -236,57 +222,32 @@ export async function enrich(
       stats.run[enrichment.id] = (stats.run[enrichment.id] || 0) + (performance.now() - startTime);
     };
 
-    const processedEnrichments = [];
     for (const enrichment of enrichmentList) {
-      if (skipSteps.includes(enrichment.id)) {
-        continue;
+      try {
+        await runEnrichment(enrichment);
+      } catch (cause) {
+        throw enrichmentError(enrichment, manifest, cause);
       }
-      processedEnrichments.push(runEnrichment(enrichment));
     }
 
-    const results = await Promise.allSettled(processedEnrichments);
-    const errors = results.filter((r) => r.status === "rejected");
-    if (errors.length > 0) {
-      throw new Error(
-        `Enrichment failed for ${errors.length} manifest(s):
-
-${errors.map((e, n) => `  ${n + 1})  ${(e as any)?.reason?.message}`).join(", ")}`
-      );
-    }
-
-    // savingFiles.push(cachedResource.save());
     const indices = await cachedResource.indices.value;
     const search = structuredClone(await cachedResource.searchRecord.value);
-    const indexed = addToSearchIndex(search, indices);
-    resourceSearchRecords.set(manifest.slug, {
-      search,
-      indices,
-      indexedRecords: indexed.flatMap((entry) => (entry.record ? [entry.record] : [])),
-    });
+    resourceSearchRecords.set(manifest.slug, { search, indices });
     recordIndices(indices);
     await cachedResource.save();
     progress.increment();
 
-    let canvasEnrichmentSteps = canvasEnrichment;
-    if (manifest.type === "Manifest" && runSteps) {
-      // Need to make a copy in this case.
-      canvasEnrichmentSteps = [...canvasEnrichmentSteps];
-      for (const step of runSteps) {
-        const found = allEnrichments.find((e) => e.id === step);
-        if (found?.types.includes("Canvas") && !canvasEnrichmentSteps.includes(found)) {
-          canvasEnrichmentSteps.push(found);
-        }
-      }
-    }
-
-    // Canvases.
-    if (manifest.type === "Manifest" && canvasEnrichmentSteps.length) {
+    // Canvas extraction can produce search records without any canvas enrichment.
+    const hasCanvasSearch = manifest.type === "Manifest" && hasCanvasExtractionSearch;
+    if (canvasEnrichmentSteps.length || hasCanvasSearch) {
       const manifestQueue = new PQueue({ concurrency: concurrency.enrichCanvas });
+      const failures: unknown[] = [];
+      const resource = await cachedResource.attachVault();
       const canvases = resource.items || [];
       for (let canvasIndex = 0; canvasIndex < canvases.length; canvasIndex++) {
-        const canvas = canvases[canvasIndex];
+        const canvasRef = canvases[canvasIndex];
         const cachedCanvasResource = createCacheResource({
-          resource: canvases[canvasIndex],
+          resource: canvasRef,
           resourcePath: join(cacheDir, manifest.slug, "canvases", canvasIndex.toString()),
           temp,
           collections: {},
@@ -295,7 +256,9 @@ ${errors.map((e, n) => `  ${n + 1})  ${(e as any)?.reason?.message}`).join(", ")
           fileHandler: files,
         });
 
-        const runEnrichment = async (enrichment: Enrichment) => {
+        const canvasResource = cachedCanvasResource.getCanvasResource();
+        const runCanvasEnrichment = async (enrichment: Enrichment) => {
+          const canvas = manifest.vault!.getObject(canvasRef.id) || canvasRef;
           const startTime = performance.now();
           const storeConfig = enrichmentConfigs[enrichment.id] || {};
           const enrichmentConfig = Object.assign({}, storeConfig, resourceStoreConfig.config?.[enrichment.id] || {});
@@ -305,84 +268,53 @@ ${errors.map((e, n) => `  ${n + 1})  ${(e as any)?.reason?.message}`).join(", ")
             `canvas-enrichment:${enrichment.id}`
           );
 
+          const canvasApi = {
+            config,
+            build: buildConfig,
+            parent: resource,
+            parentResource: manifest,
+            parentResourceFiles: createResourceHandler(filesDir, files, `canvas-enrichment:${enrichment.id}`),
+            resource: canvas,
+            caches: cachedCanvasResource.caches,
+            files: cachedCanvasResource.filesDir,
+            filesDir: cachedCanvasResource.filesDir,
+            resourceFiles,
+            fileHandler: files,
+            fetch: buildConfig.fetch,
+          };
           const valid =
             !options.cache ||
-            (await enrichment.invalidate(
-              manifest,
-              {
-                caches: cachedCanvasResource.caches,
-                resource: canvas,
-                config,
-                files: cachedCanvasResource.filesDir,
-                resourceFiles,
-                fetch: buildConfig.fetch,
-                fileHandler: files,
-              },
-              enrichmentConfig
-            ));
-          const canvasResource: ActiveResourceJson = {
-            id: canvas.id,
-            type: "Canvas",
-            path: `${manifest.path}/canvases/${canvasIndex}`,
-            slug: `${manifest.slug}/canvases/${canvasIndex}`,
-            storeId: manifest.storeId,
-            slugSource: manifest.slugSource,
-            saveToDisk: false, // ?
-            source: manifest.source,
-            vault: manifest.vault,
-          };
-          if (!valid) {
-            // console.log('Skipping "' + enrichment.name + '" for "' + manifest.slug + '" because it is not modified');
-            return;
-          }
-          try {
-            const result = await enrichment.handler(
-              canvasResource,
-              {
-                meta: cachedCanvasResource.meta,
-                indices: cachedCanvasResource.indices,
-                caches: cachedCanvasResource.caches,
-                searchRecord: cachedCanvasResource.searchRecord,
-                config: config,
-                builder,
-                resource: canvas,
-                files: cachedCanvasResource.filesDir,
-                requestCache,
-                fileHandler: files,
-                resourceFiles,
-              },
-              enrichmentConfig
-            );
+            (await enrichment.invalidate(canvasResource, canvasApi, enrichmentConfig));
+          if (!valid) return;
+          const result = await enrichment.handler(
+            canvasResource,
+            {
+              ...canvasApi,
+              meta: cachedCanvasResource.meta,
+              indices: cachedCanvasResource.indices,
+              searchRecord: cachedCanvasResource.searchRecord,
+              builder: await getBuilder(),
+              requestCache,
+            },
+            enrichmentConfig
+          );
 
-            cachedCanvasResource.handleResponse(result, enrichment);
-            cachedResource.didChange(result.didChange);
-            stats.run[enrichment.id] = (stats.run[enrichment.id] || 0) + (performance.now() - startTime);
-          } catch (error) {
-            console.log("[skipped]", enrichment.id, "\nmanifest:", manifest?.id);
-          }
+          cachedCanvasResource.handleResponse(result, enrichment);
+          cachedResource.didChange(result.didChange);
+          stats.run[enrichment.id] = (stats.run[enrichment.id] || 0) + (performance.now() - startTime);
         };
-        manifestQueue.add(async () => {
-          const processedEnrichments = [];
+        void manifestQueue.add(async () => {
           for (const enrichment of canvasEnrichmentSteps) {
-            if (skipSteps.includes(enrichment.id)) {
-              continue;
+            try {
+              await runCanvasEnrichment(enrichment);
+            } catch (cause) {
+              throw enrichmentError(enrichment, canvasResource, cause);
             }
-            processedEnrichments.push(runEnrichment(enrichment));
           }
 
-          const results = await Promise.allSettled(processedEnrichments);
-          const errors = results.filter((r) => r.status === "rejected");
-          if (errors.length > 0) {
-            console.log(errors);
-            throw new Error(
-              `Enrichment failed for ${errors.length} manifest(s):
-
-${errors.map((e, n) => `  ${n + 1}) ${(e as any)?.reason?.message}`).join(", ")}`
-            );
-          }
-
-          const indices = await cachedResource.indices.value;
-          const record = await cachedCanvasResource.searchRecord.value;
+          const recordPath = join(cacheDir, canvasResource.slug, "search-record.json");
+          await cachedCanvasResource.save();
+          const record = files.exists(recordPath) ? await cachedCanvasResource.searchRecord.value : {};
           const searchIndexResult = addToSearchIndex(record, indices);
           for (const result of searchIndexResult) {
             if (result.index) {
@@ -393,8 +325,11 @@ ${errors.map((e, n) => `  ${n + 1}) ${(e as any)?.reason?.message}`).join(", ")}
               };
               if (result.remoteRecords) {
                 for (const remote of result.remoteRecords) {
-                  if (!canvasSearchIndex[manifest.slug][result.index].remoteRecords.find((r) => r.url === remote.url)) {
-                    canvasSearchIndex[manifest.slug][result.index].remoteRecords.push(remote);
+                  const canvasIndexForRecord = remote.canvasIndex ?? canvasIndex;
+                  const existing = canvasSearchIndex[manifest.slug][result.index].remoteRecords;
+                  if (!existing.some((r) => r.url === remote.url && r.recordId === remote.recordId &&
+                    r.canvasIndex === canvasIndexForRecord)) {
+                    existing.push({ ...remote, canvasIndex: canvasIndexForRecord });
                   }
                 }
               }
@@ -404,15 +339,11 @@ ${errors.map((e, n) => `  ${n + 1}) ${(e as any)?.reason?.message}`).join(", ")}
               }
             }
           }
-          recordIndices(indices);
-          savingFiles.push(cachedCanvasResource.save());
-
           progress.increment();
-
-          return true;
-        });
+        }).catch((error) => failures.push(error));
       }
       await manifestQueue.onIdle();
+      if (failures.length) throw failures[0];
     } else {
       progress.increment(manifest.subResources || 0);
     }
@@ -420,38 +351,37 @@ ${errors.map((e, n) => `  ${n + 1}) ${(e as any)?.reason?.message}`).join(", ")}
     await cachedResource.saveVault();
   };
 
-  for (const manifest of allResources) {
-    queue.add(async () => processManifest(manifest));
-  }
+  const failures: unknown[] = [];
+  try {
+    for (const manifest of allResources) {
+      void queue.add(() => processManifest(manifest)).catch((error) => failures.push(error));
+    }
 
-  await queue.onIdle();
-
-  for (const enrichment of allEnrichments) {
-    queue.add(async () => {
-      const startTime = performance.now();
-      if (enrichment.close) {
+    await queue.onIdle();
+    const completedResources = failures.length === 0;
+    for (const enrichment of allEnrichments) {
+      void queue.add(async () => {
+        const startTime = performance.now();
         const enrichmentConfig = enrichmentConfigs[enrichment.id] || {};
-        await enrichment.close(enrichmentConfig);
-      }
-      if (enrichment.collect) {
-        const enrichmentConfig = enrichmentConfigs[enrichment.id] || {};
-        await enrichment.collect(
-          temp[enrichment.id],
-          { config, build: buildConfig, fileHandler: files },
-          enrichmentConfig
-        );
-        stats.run[enrichment.id] = (stats.run[enrichment.id] || 0) + (performance.now() - startTime);
-      }
-    });
+        try {
+          if (completedResources && enrichment.collect) {
+            await enrichment.collect(
+              temp[enrichment.id],
+              { config, build: buildConfig, fileHandler: files },
+              enrichmentConfig
+            );
+            stats.run[enrichment.id] = (stats.run[enrichment.id] || 0) + (performance.now() - startTime);
+          }
+        } finally {
+          await enrichment.close?.(enrichmentConfig);
+        }
+      }).catch((error) => failures.push(error));
+    }
+    await queue.onIdle();
+    if (failures.length) throw failures[0];
+  } finally {
+    progress.stop();
   }
-
-  await queue.onIdle();
-
-  progress.stop();
-
-  log(`Saving ${savingFiles.length} files`);
-  await Promise.all(savingFiles);
-  savingFiles = [];
 
   stats.total = performance.now() - start;
 
@@ -460,6 +390,11 @@ ${errors.map((e, n) => `  ${n + 1}) ${(e as any)?.reason?.message}`).join(", ")}
     searchIndexes,
     canvasSearchIndex,
     resourceSearchRecords,
-    allIndices,
+    allIndices: Object.fromEntries([...indexValues].map(([index, values]) => [index, [...values]])),
   };
+}
+
+function enrichmentError(enrichment: Enrichment, resource: ActiveResourceJson, cause: unknown) {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  return new Error(`Enrichment "${enrichment.id}" failed for "${resource.slug}": ${detail}`, { cause });
 }

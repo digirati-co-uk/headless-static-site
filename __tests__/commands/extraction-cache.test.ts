@@ -32,10 +32,11 @@ test("replays contributions, invalidates declared inputs, and removes obsolete f
       },
       handler: async (manifest, api) => {
         calls++;
+        const indices: Record<string, string[]> = removeField ? {} : { owned: ["one"] };
         return {
           temp: { label: api.resource.label },
           meta: removeField ? {} : { owned: "value" },
-          indices: removeField ? {} : { owned: ["one"] },
+          indices,
           search: { record: removeField ? {} : { owned: "value" } },
           collections: ["curated"],
         };
@@ -70,7 +71,8 @@ test("replays contributions, invalidates declared inputs, and removes obsolete f
     expect(forced.stores.stats).toEqual({ validCount: 2, invalidCount: 0 });
     expect(forced.extractions.cacheStats[step.id].bypassed).toBe(2);
     expect((await run()).extractions.cacheStats[step.id].hits).toBe(2);
-    await validateBuildOutput(second.result.directory!, { sha256: true });
+    if (second.result.status !== "complete") throw new Error("Expected emitted output");
+    await validateBuildOutput(second.result.directory, { sha256: true });
     await writeFile(join(root, "content/a.json"), input("Changed"));
     expect((await run()).extractions.cacheStats[step.id]).toEqual({ hits: 1, misses: 1, bypassed: 0 });
     await writeFile(join(root, "dependency.txt"), "second");
@@ -126,7 +128,8 @@ test("replays contributions, invalidates declared inputs, and removes obsolete f
     expect(
       JSON.parse(await readFile(join(root, disabled.buildConfig.cacheDir, survivor, "meta.json"), "utf8")).owned
     ).toBeUndefined();
-    await validateBuildOutput(disabled.result.directory!, { sha256: true });
+    if (disabled.result.status !== "complete") throw new Error("Expected emitted output");
+    await validateBuildOutput(disabled.result.directory, { sha256: true });
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -250,7 +253,7 @@ test("fingerprints the current Vault after intervening uncached steps", async ()
       id: "mutate", name: "Mutate", types: ["Manifest"], invalidate: async () => true,
       handler: async (resource) => {
         resource.vault!.get<any>(id).label = { en: [label] };
-        return { didChange: true };
+        return {};
       },
     };
     const after: Extraction = {
@@ -310,6 +313,54 @@ test("dev builds cache named-export JavaScript configs and invalidate changed co
     const slug = changed.stores.allResources[0].slug;
     const meta = JSON.parse(await readFile(join(root, changed.buildConfig.cacheDir, slug, "meta.json"), "utf8"));
     expect(meta.configured).toBe("changed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a partial build leaves extraction cache hits for other resources intact", async () => {
+  const root = await mkdtemp(join(tmpdir(), "hss-partial-extraction-"));
+  try {
+    await mkdir(join(root, "content"));
+    const input = (id: string, label: string) => JSON.stringify({
+      id: `https://example.org/${id}`, type: "Manifest", label: { en: [label] }, items: [],
+    });
+    await writeFile(join(root, "content/a.json"), input("a", "First"));
+    await writeFile(join(root, "content/b.json"), input("b", "Second"));
+    const processed: string[] = [];
+    const step: Extraction = {
+      id: "cached-label",
+      name: "Cached label",
+      types: ["Manifest"],
+      cache: { version: "1" },
+      invalidate: async () => true,
+      async handler(resource, api) {
+        processed.push(resource.slug);
+        return { meta: { label: api.resource.label } };
+      },
+    };
+    const run = (exact?: string) => build(
+      { cwd: root, cache: true, ui: false, exact },
+      { ...defaultBuiltIns, extractions: [step] },
+      { customConfig: {
+        server: { url: "https://example.org/iiif" },
+        stores: { local: { type: "iiif-json", path: "content", base: "content" } },
+        run: [step.id],
+      } },
+    );
+    await run();
+    processed.length = 0;
+    await writeFile(join(root, "content/a.json"), input("a", "Edited"));
+    await run("a");
+    expect(processed).toEqual(["a"]);
+
+    processed.length = 0;
+    const full = await run();
+    expect(full.extractions.cacheStats[step.id].hits).toBeGreaterThanOrEqual(1);
+    expect(processed).not.toContain("b");
+    if (full.result.status !== "complete") throw new Error("Expected emitted output");
+    const meta = JSON.parse(await readFile(join(full.result.directory, "a/meta.json"), "utf8"));
+    expect(meta.label).toEqual({ en: ["Edited"] });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

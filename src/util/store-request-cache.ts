@@ -6,6 +6,12 @@ import PQueue from "p-queue";
 import type { IFS } from "unionfs";
 import { type NetworkConfig, resolveNetworkConfig } from "./network";
 
+const notFound = Symbol("HTTP 404");
+
+export function remoteDocumentKey(url: string, json: unknown) {
+  return createHash("sha256").update(url).update("\n").update(JSON.stringify(json)).digest("hex");
+}
+
 export type StoreRequestCacheProgressEvent = {
   type: "queued" | "started" | "completed" | "failed" | "cache-hit";
   url: string;
@@ -126,7 +132,8 @@ export function createStoreRequestCache(
     }
 
     const rawData = (await fs.readFile(cachePath)).toString("utf-8");
-    if (!rawData.length) {
+    // Older versions stored a missing HTTP response as an empty JSON object.
+    if (!rawData.length || rawData === "{}") {
       return null;
     }
     try {
@@ -176,7 +183,7 @@ export function createStoreRequestCache(
       try {
         const resp = (await fetchQueue.add(() => requestWithPacing(url, options))) as Response;
         if (resp.status === 404) {
-          return {};
+          return notFound;
         }
         if (resp.ok) {
           return readJsonResponse(resp, url);
@@ -203,17 +210,11 @@ export function createStoreRequestCache(
   }
 
   return {
+    getFetched(url: string) {
+      return cache.get(url);
+    },
     async getKey(url: string) {
-      if (cache.has(url) || didChangeCache.has(url)) {
-        return url;
-      }
-      if (noCache) {
-        return null;
-      }
-      if (await pathExists(getCachePath(url))) {
-        return url;
-      }
-      return null;
+      return didChangeCache.get(url) !== notFound && (await readCached(url)) !== null ? url : null;
     },
     async didChange(url: string, options?: RequestInit) {
       if (didChangeCache.has(url)) {
@@ -226,8 +227,7 @@ export function createStoreRequestCache(
       }
 
       const freshData = await requestJson(url, options);
-
-      const didChange = objectHash(data) !== objectHash(freshData as any);
+      const didChange = freshData === notFound || objectHash(data) !== objectHash(freshData as any);
 
       if (didChange) {
         didChangeCache.set(url, freshData as any);
@@ -239,6 +239,11 @@ export function createStoreRequestCache(
       if (didChangeCache.has(url)) {
         const data = didChangeCache.get(url);
         didChangeCache.delete(url);
+        if (data === notFound) {
+          cache.delete(url);
+          if (!noCache) await fs.rm(getCachePath(url), { force: true });
+          return {};
+        }
         cache.set(url, data as any);
         await writeCached(url, data);
 
@@ -274,14 +279,16 @@ export function createStoreRequestCache(
         });
         try {
           const data = await requestJson(url, options);
-          cache.set(url, data as any);
-          await writeCached(url, data);
+          if (data !== notFound) {
+            cache.set(url, data);
+            await writeCached(url, data);
+          }
           await onProgress?.({
             type: "completed",
             url,
             storeId: storeKey,
           });
-          return data;
+          return data === notFound ? {} : data;
         } catch (e) {
           await onProgress?.({
             type: "failed",

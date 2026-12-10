@@ -1,7 +1,9 @@
+import { homepageCacheKey, homepageProperty, homepagePropertyId } from "../../enrich/homepage-property.ts";
 import PQueue from "p-queue";
 import { EXTRACTION_CACHE, EXTRACTION_CACHE_COMMIT, validExtractionCache } from "../../util/extraction-cache.ts";
 import nfs from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { IFS } from "unionfs";
 import type { BuildProgressCallbacks } from "../../util/build-progress.ts";
 import { makeProgressBar } from "../../util/make-progress-bar.ts";
@@ -15,10 +17,12 @@ export async function loadStores(
     storeResources,
     storeIds,
     storeConfigs,
+    storeRequestCaches,
   }: {
     storeResources: Record<string, ParsedResource[]>;
     storeIds?: string[];
     storeConfigs?: Record<string, any>;
+    storeRequestCaches?: Record<string, ReturnType<typeof createStoreRequestCache>>;
   },
   buildConfig: BuildConfig,
   customFs?: IFS,
@@ -34,8 +38,6 @@ export async function loadStores(
     storeTypes,
     requestCacheDir,
     log,
-    canvasExtractions,
-    canvasEnrichment,
     files,
   } = buildConfig;
 
@@ -68,7 +70,7 @@ export async function loadStores(
     const useNetworkCache = options.networkCache ?? true;
     const requestCache = createStoreRequestCache(
       store,
-      requestCacheDir,
+      files.resolve(requestCacheDir),
       !useNetworkCache,
       undefined,
       network,
@@ -80,7 +82,22 @@ export async function loadStores(
       },
       buildConfig.fetch
     );
+    const parsedCache = storeRequestCaches?.[store];
+    const requestCacheApi = {
+      ...requestCache,
+      async fetch(url: string, options?: RequestInit) {
+        // Use the discovery payload for both the cache key and the loaded resource.
+        const fetched = options === undefined ? parsedCache?.getFetched?.(url) : undefined;
+        return fetched === undefined ? requestCache.fetch(url, options) : fetched;
+      },
+    };
     const resources = storeResources[store] || [];
+    const generatesHomepage = options.enrich && buildConfig.configUrl &&
+      !storeConfig.skip?.includes(homepagePropertyId) &&
+      (buildConfig.manifestEnrichment?.includes(homepageProperty) ||
+        (storeConfig.run?.includes(homepagePropertyId) &&
+          buildConfig.allEnrichments?.includes(homepageProperty)));
+
 
     const progress = makeProgressBar("Loading store", resources.length, options.ui);
 
@@ -120,10 +137,15 @@ export async function loadStores(
           );
           const corruptExtractionCache =
             EXTRACTION_CACHE in caches && !validExtractionCache(caches[EXTRACTION_CACHE], cacheGeneration);
+          // Reload from source on URL changes and for older caches without a
+          // recorded URL. This preserves authored homepages during migration.
+          const homepageChanged = generatesHomepage && resource.type === "Manifest" &&
+            caches[homepageCacheKey] !== `${buildConfig.configUrl}/${resource.slug}`;
           const shouldRebuild =
             !options.cache ||
             corruptExtractionCache ||
             missingExtractionCache ||
+            homepageChanged ||
             (await storeType.invalidate(storeConfig as any, resource, caches));
 
           if (shouldRebuild) {
@@ -131,7 +153,7 @@ export async function loadStores(
             invalidCount++;
             await files.mkdir(resourceDir);
             const data = await storeType.load(storeConfig as any, resource, resourceDir, {
-              requestCache,
+              requestCache: requestCacheApi,
               storeId: resource.storeId,
               build: buildConfig,
               files,
@@ -142,8 +164,12 @@ export async function loadStores(
               return;
             }
 
-            active = data["resource.json"];
+            active = { ...data["resource.json"] };
 
+            const searchRecord = join(resourceDir, "search-record.json");
+            if (files.exists(searchRecord) || Object.keys(data["search-record.json"] || {}).length) {
+              await files.saveJson(searchRecord, data["search-record.json"] || {});
+            }
             await Promise.all([
               files.saveJson(join(resourceDir, "resource.json"), data["resource.json"]),
               files.saveJson(join(resourceDir, "vault.json"), data["vault.json"]),
@@ -153,13 +179,21 @@ export async function loadStores(
             ]);
           } else {
             validCount++;
-            const data = await files.loadJson(join(resourceDir, "resource.json"));
-            data.remoteChildren = resource.remoteChildren;
-            data.inputKey = resource.inputKey;
-            data.saveToDisk = resource.saveToDisk;
-            await files.saveJson(join(resourceDir, "resource.json"), data);
+            const resourceFile = join(resourceDir, "resource.json");
+            // Older caches may include a serialized placeholder for the runtime Vault.
+            const { vault: _vault, ...data } = await files.loadJson(resourceFile) as ActiveResourceJson;
+            if (
+              !isDeepStrictEqual(data.remoteChildren, resource.remoteChildren) ||
+              data.inputKey !== resource.inputKey ||
+              data.saveToDisk !== resource.saveToDisk
+            ) {
+              data.remoteChildren = resource.remoteChildren;
+              data.inputKey = resource.inputKey;
+              data.saveToDisk = resource.saveToDisk;
+              await files.saveJson(resourceFile, data);
+            }
 
-            active = data;
+            active = { ...data };
           }
 
           return { resource, active };
