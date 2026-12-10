@@ -1,4 +1,5 @@
-import { existsSync } from "fs";
+import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import Typesense from "typesense";
 
 const client = new Typesense.Client({
@@ -14,10 +15,10 @@ const client = new Typesense.Client({
 });
 
 if (existsSync("./.iiif/build/meta/search/manifests.schema.json")) {
-  const schema = await Bun.file("./.iiif/build/meta/search/manifests.schema.json").json();
-  const data = await Bun.file("./.iiif/build/meta/search/manifests.jsonl").text();
+  const schema = JSON.parse(await readFile("./.iiif/build/meta/search/manifests.schema.json", "utf8"));
+  const data = await readFile("./.iiif/build/meta/search/manifests.jsonl", "utf8");
 
-  const jsonDocuments = data.split("\n").map((line) => JSON.parse(line));
+  const jsonDocuments = data.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
 
   const collections = await client.collections().retrieve();
   const manifestsCollection = collections.find((collection) => collection.name === "manifests");
@@ -32,10 +33,10 @@ if (existsSync("./.iiif/build/meta/search/manifests.schema.json")) {
 }
 
 if (existsSync("./.iiif/build/meta/search/manifest-plaintext.schema.json")) {
-  const schema = await Bun.file("./.iiif/build/meta/search/manifest-plaintext.schema.json").json();
-  const data = await Bun.file("./.iiif/build/meta/search/manifest-plaintext.jsonl").text();
+  const schema = JSON.parse(await readFile("./.iiif/build/meta/search/manifest-plaintext.schema.json", "utf8"));
+  const data = await readFile("./.iiif/build/meta/search/manifest-plaintext.jsonl", "utf8");
 
-  const jsonDocuments = data.split("\n").map((line) => JSON.parse(line));
+  const jsonDocuments = data.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
 
   const collections = await client.collections().retrieve();
   const manifestsCollection = collections.find((collection) => collection.name === "manifest-plaintext");

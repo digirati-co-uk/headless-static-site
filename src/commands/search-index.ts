@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { existsSync } from "node:fs";
 import { access, readFile, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { cwd } from "node:process";
 import chalk from "chalk";
 import Typesense, { type Client } from "typesense";
@@ -89,7 +89,7 @@ async function searchIndexReconciliation(options: SearchIndexCommandOptions) {
   const lockFile = await SearchLockFile.load(lockFileLocation);
 
   // Read the canvas index file
-  const canvasIndexFilePath = join(cwd(), buildDir, CANVAS_INDEX_FILE);
+  const canvasIndexFilePath = resolve(buildDir, CANVAS_INDEX_FILE);
   if (!existsSync(canvasIndexFilePath))
     throw new Error(`Canvas index file not found at ${join(buildDir, CANVAS_INDEX_FILE)}`);
 
@@ -106,14 +106,16 @@ async function searchIndexReconciliation(options: SearchIndexCommandOptions) {
       continue;
     }
 
-    if (!lockFileEntry.matchesIndexFile(manifest, { buildDir, checkRemote: options.checkRemote })) {
+    if (!(await lockFileEntry.matchesIndexFile(manifest, { buildDir, checkRemote: options.checkRemote }))) {
       lockFileEntry.lockFileNeedsUpdated = true;
       lockFile.hasChanged = true;
-      lockFileEntry.updateFromIndexFile(manifestSlug, manifest, buildDir);
+      await lockFileEntry.updateFromIndexFile(manifestSlug, manifest, buildDir);
     }
 
-    // What else? The manifest file list could mismatch.
-    // The lockfile might contain manifests that are not in the list.
+  }
+
+  for (const manifest of lockFile.manifests) {
+    if (!Object.hasOwn(canvasIndexFile, manifest.manifestSlug)) lockFile.removeManifest(manifest.manifestSlug);
   }
 
   if (lockFile.hasChanged && options.frozenLockfile) {
@@ -154,12 +156,6 @@ async function searchIndexTypesense(options: SearchIndexCommandOptions, lockFile
   - ${chalk.red(`${results.toDelete.length} to Delete`)}
     `)
   );
-
-  const allRecords = [];
-
-  for (const manifestToAdd of results.toAdd) {
-    allRecords.push(...(await manifestToAdd.toRecordsForIndex("canvases")));
-  }
 
   let didTypesenseUpdate = false;
 
@@ -214,7 +210,7 @@ async function searchIndexTypesense(options: SearchIndexCommandOptions, lockFile
 
   if (didTypesenseUpdate) {
     console.log("Updated Typesense index");
-    await search.updateLockfile(CACHE_INDEX_NAME, lockFile);
+    await search.updateLockfile(CACHE_INDEX_NAME, lockFile, remoteLockFile);
     console.log("Updated Typesense lock state");
   } else {
     console.log("No changes to Typesense index");
@@ -257,13 +253,14 @@ async function getSearchIndexTypesenseIndexChanges(remoteLockFile: SearchLockFil
   // Check manifests to delete.
   for (const manifest of remoteLockFile.manifests) {
     const localManifest = lockFile.findManifest(manifest.manifestSlug);
-    if (!localManifest) {
+    if (!localManifest || localManifest.lockFileNeedsDeleted) {
       state.toDelete.push(manifest);
     }
   }
 
   // Check manifests to update or insert.
   for (const localManifest of lockFile.manifests) {
+    if (localManifest.lockFileNeedsDeleted) continue;
     const remoteManifest = remoteLockFile.findManifest(localManifest.manifestSlug);
     if (!remoteManifest) {
       state.toAdd.push(localManifest);
@@ -356,8 +353,8 @@ class TypesenseSearchIndex {
     const collection = collections.find((c) => c.name === indexName);
 
     if (!collection || forceRecreate) {
-      const schema = await this.getSchemaForIndex(indexName);
-      await this.client.collections().create(schema);
+      const schema = await this.getSchemaForIndex(inputIndexName);
+      await this.client.collections().create({ ...schema, name: indexName });
       return true;
     }
 
@@ -391,22 +388,26 @@ class TypesenseSearchIndex {
 
   async getLockfile(inputIndexName: string) {
     const indexName = this.getIndex(inputIndexName);
-    if (await this.ensureCacheCollection(indexName)) {
+    if (await this.ensureCacheCollection(inputIndexName)) {
       console.log("Lockfile state created on Typesense");
     }
     const cacheJsonLines = await this.client.collections(indexName).documents().export();
     return SearchLockFile.fromTypesenseExport(cacheJsonLines);
   }
 
-  async updateLockfile(inputIndexName: string, lockfile: SearchLockFile) {
+  async updateLockfile(inputIndexName: string, lockfile: SearchLockFile, previous: SearchLockFile) {
     const indexName = this.getIndex(inputIndexName);
-    // @todo update typesense versions + change this to truncate.
-    await this.client.collections(indexName).delete();
-    await this.ensureCacheCollection(indexName);
+    await this.ensureCacheCollection(inputIndexName);
+    const collection = this.client.collections(indexName);
+    const records = lockfile.toTypesense();
+    for (let offset = 0; offset < records.length; offset += 250) {
+      await collection.documents().import(records.slice(offset, offset + 250), { action: "upsert" });
+    }
 
-    await this.client.collections(indexName).documents().import(lockfile.toTypesense(), {
-      action: "upsert",
-    });
+    const currentIds = new Set(records.map((entry) => entry.id));
+    for (const entry of previous.toTypesense()) {
+      if (!currentIds.has(entry.id)) await collection.documents(entry.id).delete();
+    }
   }
 
   async ensureTypesenseCollection(inputIndexName: string, schema: CollectionCreateSchema): Promise<boolean> {
@@ -439,7 +440,7 @@ class TypesenseSearchIndex {
       ],
     };
 
-    return await this.ensureTypesenseCollection(indexName, schema);
+    return await this.ensureTypesenseCollection(inputIndexName, schema);
   }
 }
 
@@ -484,7 +485,7 @@ export class SearchLockFile {
       .filter(Boolean)
       .map((json) => JSON.parse(json)) as SearchLockFileEntryRaw[];
 
-    const entries: SearchLockFileRaw["entries"] = {};
+    const entries: SearchLockFileRaw["entries"] = Object.create(null);
     for (const entry of typesenseEntries) {
       entries[entry.manifestId] = entries[entry.manifestId] || [];
       entries[entry.manifestId].push(entry);
@@ -525,7 +526,9 @@ export class SearchLockFile {
       version: this.version,
       lastModified: this.lastUpdated.toISOString(),
       entries: Object.fromEntries(
-        this.manifests.map((manifest) => [manifest.manifestSlug, manifest.entries.map((entry) => entry.toFileEntry())])
+        this.manifests.filter((manifest) => !manifest.lockFileNeedsDeleted).map((manifest) => [
+          manifest.manifestSlug, manifest.entries.map((entry) => entry.toFileEntry()),
+        ])
       ),
     };
   }
@@ -555,7 +558,7 @@ export class SearchLockFile {
   }
 
   toTypesense() {
-    return this.manifests.flatMap((manifest) => manifest.toTypesense());
+    return this.manifests.filter((manifest) => !manifest.lockFileNeedsDeleted).flatMap((manifest) => manifest.toTypesense());
   }
 
   async toRecordsForIndex(index: string) {
@@ -643,7 +646,8 @@ export class SearchLockFileManifest {
   removeEntry(urlOrFile: string): void {
     const index = this.entries.findIndex((entry) => entry.ident() === urlOrFile);
     if (index !== -1) {
-      this.entries[index].lockFileNeedsDeleted = true;
+      this.entries.splice(index, 1);
+      this.recalculate();
     }
   }
 
@@ -702,7 +706,7 @@ export class SearchLockFileManifest {
     }
   ) {
     const { buildDir, checkRemote } = options;
-    // Does the current entry match the passed in data.
+    if (data.length !== this.entries.length) return false;
     for (const file of data) {
       if (file.type === "file") {
         const fullPath = join(buildDir, file.path);
@@ -710,7 +714,7 @@ export class SearchLockFileManifest {
         if (!entry) return false;
 
         // Todo option for checkFileHash
-        if (!entry.matchesFile(file, buildDir)) {
+        if (!(await entry.matchesFile(file, buildDir))) {
           return false;
         }
       }
@@ -718,7 +722,7 @@ export class SearchLockFileManifest {
       if (file.type === "remote") {
         const entry = this.findEntry(file.url as any);
         if (!entry) return false;
-        if (!entry.matchesRemote(file, { checkRemote })) {
+        if (!(await entry.matchesRemote(file, { checkRemote }))) {
           return false;
         }
       }
@@ -727,23 +731,9 @@ export class SearchLockFileManifest {
   }
 
   async updateFromIndexFile(key: string, data: CanvasSearchIndexFile[string], buildDir: string) {
-    for (const item of data) {
-      if (item.type === "file") {
-        const entry = this.findEntry(item.path as any);
-        if (entry) {
-          // @todo do something better than this..
-          this.removeEntry(entry.ident());
-        }
-        this.addEntry(await SearchLockFileEntry.file(key, item, buildDir));
-      }
-      if (item.type === "remote") {
-        const entry = this.findEntry(item.url as any);
-        if (entry) {
-          this.removeEntry(entry.ident());
-        }
-        this.addEntry(await SearchLockFileEntry.link(key, item));
-      }
-    }
+    const replacement = await SearchLockFileManifest.fromIndexFile(key, data, buildDir);
+    this.entries = replacement.entries;
+    this.recalculate();
   }
 
   static async fromIndexFile(key: string, data: CanvasSearchIndexFile[string], buildDir: string) {
@@ -817,6 +807,8 @@ type SearchLockFileEntryRaw = {
   hash: string;
   manifestId: string;
   recordId?: string;
+  canvas?: { w: number; h: number };
+  canvasIndex?: number;
 };
 
 export class SearchLockFileEntry {
@@ -882,6 +874,8 @@ export class SearchLockFileEntry {
       format: fileEntry.format,
       manifestId: fileEntry.manifestId,
       recordId: fileEntry.recordId,
+      canvas: fileEntry.canvas,
+      canvasIndex: fileEntry.canvasIndex,
     });
   }
 
@@ -920,7 +914,7 @@ export class SearchLockFileEntry {
       this.recordId === file.recordId &&
       this.canvasIndex === file.canvasIndex &&
       this.index === file.index &&
-      this.canvas === file.canvas
+      sameCanvasDimensions(this.canvas, file.canvas)
     );
   }
 
@@ -971,13 +965,15 @@ export class SearchLockFileEntry {
       this.format === link.format &&
       this.index === link.index &&
       this.recordId === link.recordId &&
-      this.canvas === link.canvas &&
+      sameCanvasDimensions(this.canvas, link.canvas) &&
       this.canvasIndex === link.canvasIndex
     );
   }
 
   hasChanged(remoteEntry: SearchLockFileEntry) {
-    return this.lastModified.getTime() !== remoteEntry.lastModified.getTime() || this.hash !== remoteEntry.hash;
+    return !this.equals(remoteEntry) ||
+      this.recordId !== remoteEntry.recordId || this.format !== remoteEntry.format ||
+      this.canvasIndex !== remoteEntry.canvasIndex || !sameCanvasDimensions(this.canvas, remoteEntry.canvas);
   }
 
   toFileEntry(): SearchLockFileEntryRaw {
@@ -989,6 +985,8 @@ export class SearchLockFileEntry {
       format: this.format,
       manifestId: this.manifestId,
       recordId: this.recordId,
+      canvas: this.canvas,
+      canvasIndex: this.canvasIndex,
     };
   }
 
@@ -1028,13 +1026,13 @@ export class SearchLockFileEntry {
       case "record": {
         const parsed = JSON.parse(data.text.toString("utf-8"));
         if (this.recordId) {
-          return { id: this.recordId, ...parsed };
+          return [{ ...parsed, id: this.recordId }];
         }
         return [parsed];
       }
       case "record-jsonl": {
         const parts = data.text.toString("utf-8").split("\n");
-        return parts.map((part) => JSON.parse(part));
+        return parts.filter((part) => part.trim()).map((part) => JSON.parse(part));
       }
       case "alto-xml": {
         if (!this.recordId) {
@@ -1129,4 +1127,8 @@ async function fileHash(filePath: string) {
   const content = await readFile(filePath, "utf8");
   const hash = createHash("sha256").update(content).digest("hex");
   return hash;
+}
+
+function sameCanvasDimensions(a?: { w: number; h: number }, b?: { w: number; h: number }) {
+  return a?.w === b?.w && a?.h === b?.h;
 }
