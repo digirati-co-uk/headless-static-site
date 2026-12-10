@@ -2,6 +2,10 @@
   "name": "iiif-hss",
   "version": "1.0.6-next.2",
   "description": "IIIF Headless Static Site",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/digirati-co-uk/headless-static-site.git"
+  },
   "type": "module",
   "keywords": [],
   "files": ["src", "build", "lib", "bin", "schemas", "CONFIG.md", "FILE-OUTPUT.md"],
@@ -34,11 +38,11 @@
     "build:dev-ui": "pnpm vite build --config src/dev-server-ui/vite.config.ts",
     "build:client": "tsup src/dev/client.ts --outDir build",
     "build:node-client": "tsup src/dev/node-client.ts --outDir build",
+    "typecheck": "tsc --noEmit",
     "lint": "publint",
     "test": "vitest run --exclude __tests__/examples",
     "test:watch": "vitest --exclude __tests__/examples",
     "test:examples": "vitest run __tests__/examples",
-    "typecheck": "tsc --noEmit",
     "prepack": "pnpm run build"
   },
   "exports": {
@@ -54,11 +58,11 @@
         "default": "./build/library.js"
       }
     },
+    "./cli": "./build/index.js",
     "./schemas/output-v1/*": "./schemas/output-v1/*",
     "./client": {
       "import": {
         "types": "./build/client.d.ts",
-    "./cli": "./build/index.js",
         "default": "./build/client.js"
       },
       "require": {
@@ -115,12 +119,12 @@
       "library": ["build/library.d.ts"],
       "slugs": ["build/slugs.d.ts"],
       "client": ["build/client.d.ts"],
+      "node-client": ["build/node-client.d.ts"],
+      "vite-plugin": ["build/vite-plugin.d.ts"],
       "vite/client": ["build/vite/client.d.ts"],
       "astro": ["build/astro-integration.d.ts"],
       "astro/server": ["build/astro/server.d.ts"],
       "astro/client": ["build/astro/client.d.ts"]
-      "node-client": ["build/node-client.d.ts"],
-      "vite-plugin": ["build/vite-plugin.d.ts"],
     }
   },
   "optionalDependencies": {
@@ -128,20 +132,20 @@
   },
   "dependencies": {
     "@atlas-viewer/atlas": "3.0.3",
+    "@atlas-viewer/iiif-image-api": "^2.1.1",
     "@hono/node-server": "^1.13.7",
     "@hono/node-ws": "^1.0.5",
     "@hono/zod-validator": "^0.4.1",
     "@iiif/builder": "^2.0.1",
-    "@atlas-viewer/iiif-image-api": "^2.1.1",
     "@iiif/helpers": "^1.6.0",
     "@iiif/parser": "^2.2.13",
     "@rgrove/parse-xml": "^4.2.0",
     "@webcontainer/env": "^1.1.1",
+    "chalk": "^5.6.2",
     "cli-progress": "^3.12.0",
     "commander": "^13.0.0",
     "detect-python-interpreter": "^1.0.0",
     "dotenv": "^17.2.3",
-    "chalk": "^5.6.2",
     "fs-extra": "^11.1.1",
     "hono": "^4.6.16",
     "js-yaml": "^4.1.0",

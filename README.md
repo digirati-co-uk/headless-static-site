@@ -62,3 +62,11 @@ Output schemas have canonical `https://iiif-hss.dev/schemas/output-v1/` IDs and 
 [examples/vite-delft-search](examples/vite-delft-search/README.md) demonstrates
 Vite + React + React InstantSearch with 16 Delft objects, coloured featured
 collection facets and the search CLI. Typesense runs on host port 18108.
+
+## Releasing to npm
+
+1. On GitHub, run **Create Release PR** from `main` and select a patch, minor, or major bump. The workflow opens or updates a draft PR from `release/next` with generated release notes.
+2. Review the version and notes, mark the PR ready, and approve any pending workflow runs in the PR. Merge it when it is ready to publish.
+3. **Release NPM package** builds, tests, and checks the package at the merge commit, publishes it to npm, and creates a matching GitHub release and tag. A pushed `v*` tag also starts a release if it matches the version in `package.json`. Stable versions publish to `latest` and prereleases to `next`.
+
+The [npm trusted publisher](https://www.npmjs.com/package/iiif-hss/access) uses GitHub Actions with organization `digirati-co-uk`, repository `headless-static-site`, workflow `publish.yml`, and **Allow npm publish** enabled. Complete the first publish within two days of creating the connection. See the [npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers/).
