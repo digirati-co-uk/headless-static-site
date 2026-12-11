@@ -25,7 +25,7 @@ export const nasaGenerator: IIIFGenerator<
     });
 
     const foundResources: GeneratorReference[] = [];
-    let nextPage = search.collection.links.find((l) => l.rel === "next");
+    let nextPage = search.collection.links?.find((l) => l.rel === "next");
     let currentChecked = 1;
     let currentResults = 0;
 
@@ -40,7 +40,7 @@ export const nasaGenerator: IIIFGenerator<
       });
     }
 
-    while (nextPage && currentChecked <= maxPages) {
+    while (nextPage && currentChecked < maxPages && currentResults < maxResults) {
       const next = await api.link<CollectionResponse<SearchCollectionItem>>(
         nextPage.href,
       );
@@ -54,7 +54,7 @@ export const nasaGenerator: IIIFGenerator<
           data: item,
         });
       }
-      nextPage = next.collection.links.find((l) => l.rel === "next");
+      nextPage = next.collection.links?.find((l) => l.rel === "next");
       currentChecked++;
     }
 

@@ -1,18 +1,39 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { cwd } from "node:process";
 import chalk from "chalk";
+import { validateBuildOutput } from "../output-validation.ts";
 import type { Command } from "commander";
-import { getConfig } from "../util/get-config.ts";
+import { resolveConfigSource } from "../util/get-config.ts";
 import { loadJson } from "../util/load-json.ts";
 import { resolveFromSlug } from "../util/resolve-from-slug.ts";
 import { compileReverseSlugConfig, compileSlugConfig } from "../util/slug-engine.ts";
 
-type ValidateOptions = unknown;
+type ValidateOptions = {
+  config?: string;
+  out?: string;
+};
 
 export async function validateCommand(options: ValidateOptions, command?: Command) {
   let didError = false;
-  const config = await getConfig();
+  let resolvedConfig;
+  try {
+    resolvedConfig = await resolveConfigSource(options?.config);
+  } catch (error) {
+    console.log(chalk.red`  - ${String((error as Error).message || error)}`);
+    process.exit(1);
+  }
+
+  const config = resolvedConfig.config;
+  if (resolvedConfig.mode === "folder") {
+    const hasFolderRootConfig =
+      existsSync(join(cwd(), "iiif-config", "config.yml")) || existsSync(join(cwd(), "iiif-config", "config.yaml"));
+    if (!hasFolderRootConfig) {
+      didError = true;
+      console.log(chalk.red`  - Missing iiif-config/config.yml (or config.yaml)`);
+    }
+  }
+
   if (config.slugs) {
     const slugs = Object.keys(config.slugs);
     for (const slugName of slugs) {
@@ -49,11 +70,19 @@ export async function validateCommand(options: ValidateOptions, command?: Comman
   }
   console.log("");
 
-  const buildMeta = join(cwd(), ".iiif/build/meta/sitemap.json");
+  const buildDir = resolve(cwd(), options.out || ".iiif/build");
+  if (existsSync(join(buildDir, "meta", "build.json"))) {
+    try {
+      await validateBuildOutput(buildDir);
+    } catch (error) {
+      didError = true;
+      console.log(chalk.red(String(error instanceof Error ? error.message : error)));
+    }
+  }
+  const buildMeta = join(buildDir, "meta", "sitemap.json");
   if (config.slugs && existsSync(buildMeta)) {
     console.log("Validating built site map");
     const loaded = await loadJson(buildMeta, true);
-    console.log(loaded);
     const keys = Object.keys(loaded);
     for (const key of keys) {
       const item = loaded[key];
@@ -63,13 +92,14 @@ export async function validateCommand(options: ValidateOptions, command?: Comman
       } else {
         // This MUST be local.
         if (item.type === "Manifest") {
-          const expectedPath = join(cwd(), ".iiif/build", key, "manifest.json");
+          const expectedPath = join(buildDir, key, "manifest.json");
           if (!existsSync(expectedPath)) {
+            didError = true;
             console.log(chalk.red`  - Missing ${chalk.white(key)} at ${expectedPath}`);
           }
         }
         if (item.type === "Collection") {
-          const expectedPath = join(cwd(), ".iiif/build", key, "collection.json");
+          const expectedPath = join(buildDir, key, "collection.json");
           if (!existsSync(expectedPath)) {
             console.log(chalk.red`  - Missing ${chalk.white(key)} at ${expectedPath}`);
             didError = true;

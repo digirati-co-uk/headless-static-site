@@ -1,0 +1,8 @@
+label:
+  en: [Mixed · curated order and folder discovery]
+  nl: [Gemengd · samengestelde volgorde en mappen]
+summary: YAML pins a shared object and a nested JSON collection first. A similarly named YAML manifest stays independent, and the primary object has both manifest and canvas sidecars.
+items:
+  - manifests/map
+  - collections/mixed/nested
+  - collections/mixed/local

@@ -1,3 +1,5 @@
+import { getClosestLanguage } from "@iiif/helpers/i18n";
+import type { InternationalString } from "@iiif/presentation-3";
 import type { Extraction } from "../util/extract.ts";
 import { getSingleLabel } from "../util/get-single-label.ts";
 
@@ -5,7 +7,7 @@ interface ExtractTopicsConfig {
   language?: string;
   translate?: boolean;
   commaSeparated?: string[];
-  topicTypes: Record<string, string | string[]>; // e.g. { author: ['Author', 'Written by'] } and it will look in the metadata for these.
+  topicTypes?: Record<string, string | string[]>;
 }
 
 export const extractTopics: Extraction<ExtractTopicsConfig> = {
@@ -20,41 +22,34 @@ export const extractTopics: Extraction<ExtractTopicsConfig> = {
   handler: async (resource, api, config) => {
     const { commaSeparated = [], translate = true, topicTypes = {}, language = "en" } = config;
 
-    const topicsToParse = Object.keys(topicTypes);
     const latestResource = resource.vault?.get(api.resource);
     const metadata = latestResource?.metadata || [];
     const metadataLabels: string[] = await Promise.all(
-      metadata.map((item: any) => getSingleLabel(item.label, { language, translate }))
+      metadata.map((item: any) => getSingleLabel(item.label, { language, translate, fetch: api.build?.fetch }))
     );
 
-    const indices: Record<string, string[]> = {};
-
-    for (const topic of topicsToParse) {
-      const topicTypes = config.topicTypes[topic];
-      for (const topicType of topicTypes) {
-        const index = metadataLabels.indexOf(topicType);
-        if (index === -1) {
-          continue;
-        }
-        const values = metadata[index].value;
-        const first = Object.keys(values)[0];
-        const value = values[first] as string[];
-        if (value) {
-          if (commaSeparated.includes(topic)) {
-            for (const v of value) {
-              indices[topic] = indices[topic] || [];
-              indices[topic].push(...v.split(",").map((t) => t.trim()));
-            }
-          } else {
-            indices[topic] = indices[topic] || [];
-            indices[topic].push(...value);
-          }
-        }
-      }
+    const valuesByLabel = new Map<string, string[]>();
+    for (const [index, label] of metadataLabels.entries()) {
+      const values: InternationalString = metadata[index].value || {};
+      const languages = Object.keys(values).filter((key) => values[key]?.length);
+      const preferred = getClosestLanguage(language, languages, ["none"]);
+      if (!preferred) continue;
+      const entries = valuesByLabel.get(label) || [];
+      entries.push(...(values[preferred] ?? []));
+      valuesByLabel.set(label, entries);
     }
-
-    return {
-      indices,
-    };
+    const indices = Object.fromEntries(
+      Object.entries(topicTypes).flatMap(([topic, configuredLabels]) => {
+        const labels = Array.isArray(configuredLabels) ? configuredLabels : [configuredLabels];
+        const split = commaSeparated.includes(topic);
+        const values = labels.flatMap((label) => valuesByLabel.get(label) || []);
+        const terms = values
+          .flatMap((value) => typeof value !== "string" ? [] : split ? value.split(",") : [value])
+          .map((value) => value.trim())
+          .filter(Boolean);
+        return terms.length ? [[topic, [...new Set(terms)]]] : [];
+      })
+    );
+    return { indices };
   },
 };

@@ -1,51 +1,40 @@
 import { spawn } from "node:child_process";
-import { clearTimeout } from "node:timers";
 import PyDetect from "detect-python-interpreter";
 
 export function runPython<Output, Input>(
   scriptPath: string,
   args: string[],
   stdInput?: Input,
-  timeout?: number
+  timeout = 30_000
 ): Promise<Output> {
   return new Promise((resolve, reject) => {
     const py = spawn(PyDetect.detect(), [scriptPath, ...args]);
-    let dataString = "";
+    let stdout = "";
+    let stderr = "";
 
-    const time = setTimeout(() => {
+    const timer = setTimeout(() => {
       py.kill();
-      reject("Timeout");
-    }, timeout || 30000);
-
-    py.stdout.on("data", (data) => {
-      dataString += data.toString();
+      reject(new Error(`Python timed out after ${timeout}ms`));
+    }, timeout);
+    py.stdout.setEncoding("utf8").on("data", (data) => { stdout += data; });
+    py.stderr.setEncoding("utf8").on("data", (data) => { stderr += data; });
+    py.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
     });
-
-    py.stderr.on("data", (data) => {
-      reject(data.toString());
-    });
-
-    py.stdout.on("end", () => {
-      if (!dataString) {
-        resolve({} as any);
+    py.stdin.on("error", reject);
+    py.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (code !== 0) {
+        reject(new Error(stderr.trim() || `Python exited with ${signal || code}`));
+        return;
       }
       try {
-        const parsed = JSON.parse(dataString);
-        clearTimeout(time);
-        resolve(parsed);
-      } catch (e) {
-        reject(e);
+        resolve(JSON.parse(stdout.trim() || "{}"));
+      } catch (error) {
+        reject(error);
       }
     });
-
-    if (stdInput) {
-      py.stdin.write(JSON.stringify(stdInput));
-      py.stdin.end();
-    }
-
-    py.stderr.on("data", (data) => {
-      reject(data.toString());
-      py.kill();
-    });
+    py.stdin.end(stdInput === undefined ? undefined : JSON.stringify(stdInput));
   });
 }

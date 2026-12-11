@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import { join } from "node:path";
 import type { DescriptiveProperties } from "@iiif/presentation-3";
 import type { Extraction } from "../util/extract.ts";
 import { getSingleLabel } from "../util/get-single-label.ts";
@@ -109,11 +107,8 @@ export const extractMetadataAnalysis: Extraction<ExtractionConfig, ExtractFormat
       }
     }
 
-    await fs.promises.mkdir(join(api.build.filesDir, "meta"), { recursive: true });
-    await fs.promises.writeFile(
-      join(api.build.filesDir, "meta", "metadata-analysis.json"),
-      JSON.stringify(analysisFile, null, 2)
-    );
+    await api.build.metaFiles.saveJson("metadata-analysis.json", analysisFile);
+    return undefined;
   },
   handler: async (resource, api, config) => {
     const { language = "en", translate = true } = config || {};
@@ -134,6 +129,7 @@ export const extractMetadataAnalysis: Extraction<ExtractionConfig, ExtractFormat
         const primaryLabel = await getSingleLabel(label, {
           language,
           translate,
+          fetch: api.build?.fetch,
         });
 
         for (const lang of labelLanguages) {

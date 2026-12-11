@@ -43,7 +43,7 @@ export const typesensePlaintext: Enrichment = {
           }
 
           pages.push({
-            id: btoa(resource.id + canvasIndex),
+            id: Buffer.from(JSON.stringify([resource.id, canvasIndex])).toString("base64url"),
             plaintext: await fs.promises.readFile(join(plaintextPath, file), "utf-8"),
             manifest: resource.id,
             canvasIndex,
@@ -64,6 +64,7 @@ export const typesensePlaintext: Enrichment = {
     const schemaFile = join(typeSenseDir, "manifest-plaintext.schema.json");
     const dataFile = join(typeSenseDir, "manifest-plaintext.jsonl");
 
+    await fs.promises.mkdir(typeSenseDir, { recursive: true });
     await fs.promises.writeFile(schemaFile, JSON.stringify(plaintextSchema, null, 2));
 
     const jsonLines = [];

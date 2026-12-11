@@ -16,8 +16,8 @@ export const extractPlaintext: Extraction<ExtractPlaintextConfig> = {
   },
   async collectManifest(manifest, temp, api, config) {
     if (temp.canvases) {
-      const filesDir = join(api.build.cacheDir, manifest.slug, "files", "plaintext");
-      const keywordsFile = join(api.build.cacheDir, manifest.slug, "files", "keywords.txt");
+      const filesDir = api.build.files.resolve(join(api.build.cacheDir, manifest.slug, "files", "plaintext"));
+      const keywordsFile = api.build.files.resolve(join(api.build.cacheDir, manifest.slug, "files", "keywords.txt"));
       await fs.promises.mkdir(filesDir, { recursive: true });
 
       const allText: string[] = [];
@@ -47,7 +47,7 @@ export const extractPlaintext: Extraction<ExtractPlaintextConfig> = {
     }
   },
   async handler(resource, api) {
-    if (!api.resource.annotations.length) {
+    if (!api.resource.annotations?.length) {
       return {};
     }
 
@@ -59,7 +59,7 @@ export const extractPlaintext: Extraction<ExtractPlaintextConfig> = {
       for (const item of result.items) {
         if (item.body) {
           const body = Array.isArray(item.body) ? item.body[0] : item.body;
-          if (body.type === "TextualBody" && typeof body.value === "string") {
+          if (body?.type === "TextualBody" && typeof body.value === "string") {
             plaintextLines.push(body.value);
           }
         }

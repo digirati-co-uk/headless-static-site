@@ -4,8 +4,8 @@ export function mergeIndices(
 ) {
   const keys = Object.keys(indices);
   for (const key of keys) {
-    if (!newindices[key]) {
-      newindices[key] = [];
+    if (!Object.hasOwn(newindices, key)) {
+      Object.defineProperty(newindices, key, { value: [], writable: true, enumerable: true, configurable: true });
     }
     for (const item of indices[key]) {
       if (!newindices[key].includes(item)) {

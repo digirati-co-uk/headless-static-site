@@ -3,77 +3,101 @@ name: Release NPM package
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
 
 jobs:
   build:
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.pull_request.merged == true &&
+       github.event.pull_request.base.ref == github.event.repository.default_branch &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.head.ref == 'release/next')
     runs-on: ubuntu-latest
-    name: Node build
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
-      - uses: actions/checkout@v2
-      - name: Setup node
-        uses: actions/setup-node@v2
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
-          node-version: "18.x"
-
-      - uses: pnpm/action-setup@v2
-        name: Install pnpm
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          version: 9
-          run_install: false
-
-      - name: Get pnpm store directory
-        shell: bash
+          node-version: "24.x"
+      - name: Check release version
+        id: version
         run: |
-          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
-
-      - uses: actions/cache@v3
-        name: Setup pnpm cache
+          version=$(node -p "require('./package.json').version")
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Git tag must match package.json version (v$version)"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: pnpm/action-setup@a15d269cd4658e1107c09f1fabf4cbd7bd1f308a # v4.4.0
         with:
-          path: ${{ env.STORE_PATH }}
-          key: ${{ runner.os }}-18-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-18-pnpm-store-
-
-      - run: pnpm i --frozen-lockfile
+          version: 11
+          run_install: false
+      - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm run test
+      - run: pnpm run lint
+      - name: Pack checked build
+        run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/iiif-hss-${{ steps.version.outputs.version }}.tgz
+          if-no-files-found: error
 
-  release:
-    needs: [build]
+  publish:
+    needs: build
     runs-on: ubuntu-latest
-    name: Release
+    permissions:
+      id-token: write
     steps:
-      - uses: actions/checkout@v2
-      - name: Setup node
-        uses: actions/setup-node@v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "18.x"
-
-      - name: Set tag
-        id: tagName
-        run: echo ::set-output name=tag::${GITHUB_REF#refs/*/}
-
-      - uses: pnpm/action-setup@v2
-        name: Install pnpm
+          node-version: "24.x"
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          version: 9
-          run_install: false
-
-      - name: Get pnpm store directory
-        shell: bash
+          name: npm-package
+      - name: Publish to npm using OIDC
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          echo "STORE_PATH=$(pnpm store path --silent)" >> $GITHUB_ENV
+          dist_tag=latest
+          if [[ "$VERSION" == *-* ]]; then
+            dist_tag=next
+          fi
+          npm publish "./iiif-hss-$VERSION.tgz" --ignore-scripts --tag "$dist_tag"
 
-      - uses: actions/cache@v3
-        name: Setup pnpm cache
-        with:
-          path: ${{ env.STORE_PATH }}
-          key: ${{ runner.os }}-18-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-18-pnpm-store-
-
-      - run: pnpm i --frozen-lockfile
-
-      - uses: JS-DevTools/npm-publish@v1
-        with:
-          token: ${{ secrets.NPM_TOKEN }}
+  github-release:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release and tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          args=()
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$COMMIT" \
+            --title "v$VERSION" --generate-notes "${args[@]}"

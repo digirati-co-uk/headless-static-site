@@ -21,13 +21,11 @@ export class NASA {
     const reqUrl = new URL(`${NASA.BASE_URL}/search`);
     reqUrl.search = queryStringStringify(params);
 
-    const response = await fetch(reqUrl.toString(), {
+    return this.fetcher(reqUrl.toString(), {
       headers: {
         Accept: "application/json",
       },
     });
-
-    return (await response.json()) as any;
   }
 
   async asset(nasa_id: string): Promise<AssetResponse> {

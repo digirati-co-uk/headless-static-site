@@ -1,0 +1,33 @@
+{
+  "@context": "http://iiif.io/api/presentation/3/context.json",
+  "id": "https://example.test/object/manifest",
+  "type": "Manifest",
+  "label": { "en": ["Textile sample"] },
+  "items": [
+    {
+      "id": "https://example.test/object/front",
+      "type": "Canvas",
+      "label": { "en": ["Front"] },
+      "width": 640,
+      "height": 480,
+      "thumbnail": [
+        {
+          "id": "https://example.test/images/front.jpg",
+          "type": "Image",
+          "format": "image/jpeg",
+          "width": 16,
+          "height": 16
+        }
+      ],
+      "items": []
+    },
+    {
+      "id": "https://example.test/object/back",
+      "type": "Canvas",
+      "label": { "en": ["Back"] },
+      "width": 640,
+      "height": 480,
+      "items": []
+    }
+  ]
+}

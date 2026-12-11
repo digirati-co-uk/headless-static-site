@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schemas.example.org/iiif-hss/iiif-hss.store.schema.json",
+  "type": "iiif-json",
+  "destination": "manifests",
+  "run": [
+    "extract-topics"
+  ]
+}

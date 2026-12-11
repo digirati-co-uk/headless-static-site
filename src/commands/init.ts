@@ -8,6 +8,11 @@ import { supportedConfigFiles } from "../util/get-config.ts";
 type InitOptions = unknown;
 
 export async function initCommand(options: InitOptions, command: Command) {
+  if (existsSync(join(cwd(), "iiif-config"))) {
+    console.log("Found config folder: iiif-config");
+    return;
+  }
+
   // Check if any of the supported configs exist.
   for (const config of supportedConfigFiles) {
     if (existsSync(join(cwd(), config))) {
@@ -44,9 +49,9 @@ stores:
 slugs:
   iiif-cookbook-slug:
     type: Manifest
-    prefix: https://iiif.io/api/cookbook/
-    pattern: /recipe/:name/manifest.json
-    slugTemplate: manifests/:name
+    domain: iiif.io
+    prefix: /api/cookbook/recipe/
+    suffix: /manifest.json
     examples:
       - https://iiif.io/api/cookbook/recipe/0001-mvm-image/manifest.json
 `
@@ -105,7 +110,7 @@ slugs:
   await writeFile(
     join(cwd(), "scripts", "example.js"),
     `
-import { extract } from "hss-iiif";
+import { extract } from "iiif-hss";
 
 extract(
   {

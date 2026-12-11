@@ -1,18 +1,19 @@
 import { join, relative } from "node:path";
 
-export function rewritePath(config: { base?: string; destination?: string }) {
+export function rewritePath(config: { base?: string; destination?: string; path?: string }) {
+  const base = config.base || (config.destination && config.path);
   return (inputPath: string) => {
     let currentPath = inputPath;
-    if (config.base) {
-      currentPath = relative(config.base, currentPath);
+    if (base) {
+      currentPath = relative(base, currentPath);
     }
 
     if (config.destination) {
       currentPath = join(config.destination, currentPath);
     }
 
-    if (currentPath.endsWith("_collection.yml") || currentPath.endsWith("_collection.yaml")) {
-      return currentPath.replace(/\/_collection\.(yml|yaml)$/, "");
+    if (/(^|\/)_?collection\.(json|ya?ml)$/.test(currentPath)) {
+      return currentPath.replace(/(^|\/)_?collection\.(json|ya?ml)$/, "");
     }
 
     // Remove extension.
