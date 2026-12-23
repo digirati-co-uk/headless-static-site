@@ -1,0 +1,123 @@
+name: Native npm package
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: darwin-arm64
+            target: aarch64-apple-darwin
+            cflags: -mcpu=apple-m1
+            rustflags: -C target-cpu=apple-m1
+          - runner: macos-15-intel
+            platform: darwin-x64
+            target: x86_64-apple-darwin
+            cflags: -mtune=skylake
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            target: x86_64-unknown-linux-musl
+            cflags: -mtune=generic
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            target: aarch64-unknown-linux-musl
+            cflags: -mtune=neoverse-n1
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Prepare toolchain
+        run: |
+          rustup default stable
+          rustup target add "$TARGET"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y musl-tools
+            triple=${TARGET//-/_}
+            echo "CC_$triple=musl-gcc" >> "$GITHUB_ENV"
+            echo "CARGO_TARGET_${triple^^}_LINKER=musl-gcc" >> "$GITHUB_ENV"
+          fi
+      - name: Build and test on target hardware
+        # Only Apple Silicon has an M1 instruction-set floor. Elsewhere
+        # tune scheduling for bundled SQLite without requiring new ISA flags.
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags || '' }}
+          CFLAGS: -O3 ${{ matrix.cflags }}
+        run: |
+          cargo test --locked --manifest-path rust/Cargo.toml --target "$TARGET" --release
+          cargo build --locked --manifest-path rust/Cargo.toml --target "$TARGET" --release
+          binary="rust/target/$TARGET/release/hss-engine"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            readelf -l "$binary" > "$RUNNER_TEMP/headers"
+            if grep -q INTERP "$RUNNER_TEMP/headers"; then
+              echo "::error::Expected a static musl executable"
+              exit 1
+            fi
+          fi
+          echo '{"version":1,"op":"ping"}' | "$binary" serve | grep -F '"engine":"hss-engine"'
+          mkdir -p "$RUNNER_TEMP/native/$PLATFORM"
+          install -m 755 "$binary" "$RUNNER_TEMP/native/$PLATFORM/hss-engine"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engine-${{ matrix.platform }}
+          path: ${{ runner.temp }}/native/
+          if-no-files-found: error
+
+  package:
+    needs: engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24.x"
+      - uses: pnpm/action-setup@a15d269cd4658e1107c09f1fabf4cbd7bd1f308a # v4.4.0
+        with:
+          version: 11
+          run_install: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: engine-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/engines
+      - run: pnpm install --frozen-lockfile
+      - name: Assemble package and enable native integration tests
+        run: |
+          echo "HSS_NATIVE_DIR=$RUNNER_TEMP/engines" >> "$GITHUB_ENV"
+          mkdir -p rust/target/release
+          install -m 755 "$RUNNER_TEMP/engines/linux-x64/hss-engine" rust/target/release/
+      - run: pnpm run build
+      - run: pnpm run typecheck --project tsconfig.package.json
+      - run: pnpm run test
+      - run: pnpm run lint
+      - name: Verify packed CLI
+        run: |
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+          tar -xzf "$RUNNER_TEMP"/iiif-hss-*.tgz -C "$RUNNER_TEMP"
+          node .github/scripts/check-package.mjs "$RUNNER_TEMP/package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/iiif-hss-*.tgz
+          if-no-files-found: error
+      - if: github.event_name == 'pull_request' && github.event.action != 'closed'
+        run: pnpm dlx pkg-pr-new publish
