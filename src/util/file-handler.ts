@@ -4,6 +4,7 @@ import { copy } from "fs-extra/esm";
 import PQueue from "p-queue";
 import type { IFS } from "unionfs";
 import { parse as parseYaml } from "yaml";
+import type { LocalBuildCache } from "./local-build-cache.ts";
 import { isEmpty } from "./is-empty";
 import { makeProgressBar } from "./make-progress-bar";
 
@@ -17,6 +18,7 @@ export class FileHandler {
   openBinaryMap: Map<string, Buffer> = new Map();
   openBinaryChanged: Map<string, boolean> = new Map();
   directories: Set<string> = new Set();
+  private creating = new Map<string, Promise<void>>();
   root: string;
   copyTargets: Array<{ from: string; to: string; options: any }> = [];
   writtenFiles: Set<string> = new Set();
@@ -25,8 +27,10 @@ export class FileHandler {
   ui: boolean;
   // Dev builds share only immutable write signatures, never mutable parsed Vaults.
   savedFiles?: Map<string, SavedFile>;
+  localCache?: LocalBuildCache;
   captureRoot?: string;
   capturedFiles = new Map<string, Buffer>();
+  reusedCopies = 0;
   writeStats = { written: 0, skipped: 0, skippedBytes: 0 };
   readSnapshot?: { root: string; files: Map<string, Buffer> };
 
@@ -126,7 +130,7 @@ export class FileHandler {
     }
 
     try {
-      const data = await this.fs.promises.readFile(filePath, "utf-8");
+      const data = this.localCache?.read(filePath) ?? (await this.fs.promises.readFile(filePath, "utf-8"));
       if (!data && allowEmpty) {
         return {};
       }
@@ -147,8 +151,16 @@ export class FileHandler {
   async mkdir(path: string) {
     const resolved = this.resolve(path);
     if (this.directories.has(resolved)) return;
-    await this.fs.promises.mkdir(resolved, { recursive: true });
-    this.directories.add(resolved);
+    const pending = this.creating.get(resolved);
+    if (pending) return pending;
+    const work = this.fs.promises
+      .mkdir(resolved, { recursive: true })
+      .then(() => {
+        this.directories.add(resolved);
+      })
+      .finally(() => this.creating.delete(resolved));
+    this.creating.set(resolved, work);
+    return work;
   }
 
   async remove(path: string) {
@@ -218,6 +230,11 @@ export class FileHandler {
   async writeJsonIfChanged(path: string, value: object) {
     const filePath = this.resolve(path);
     const data = JSON.stringify(value);
+    if (this.localCache?.matches(filePath, createHash("sha256").update(data).digest("hex"))) {
+      this.openJsonMap.set(filePath, value);
+      this.openJsonChanged.set(filePath, false);
+      return;
+    }
     let previous: string | undefined;
     try {
       previous = await this.fs.promises.readFile(filePath, "utf8");
@@ -225,6 +242,7 @@ export class FileHandler {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
     if (previous !== data) await this.writeFile(filePath, data);
+    else this.localCache?.record(filePath, createHash("sha256").update(data).digest("hex"), data);
     this.openJsonMap.set(filePath, value);
     this.openJsonChanged.set(filePath, false);
   }
@@ -237,7 +255,7 @@ export class FileHandler {
       sha256: createHash("sha256").update(data).digest("hex"),
     };
     const previous = this.savedFiles?.get(filePath);
-    let unchanged = false;
+    let unchanged = this.localCache?.matches(filePath, digest.sha256) ?? false;
     if (previous?.sha256 === digest.sha256) {
       try {
         const stat = await this.fs.promises.stat(filePath);
@@ -257,6 +275,7 @@ export class FileHandler {
       await this.mkdir(dirname(filePath));
       await this.fs.promises.writeFile(filePath, data);
       this.writeStats.written++;
+      this.localCache?.record(filePath, digest.sha256, data);
       if (this.savedFiles) {
         const { size, mtimeMs, ctimeMs, ino } = await this.fs.promises.stat(filePath);
         this.savedFiles.set(filePath, { sha256: digest.sha256, size, mtimeMs, ctimeMs, ino });
@@ -335,9 +354,18 @@ export class FileHandler {
       );
     };
     const virtualCopies = new Map(this.copyTargets.map(({ from }) => [from, [] as string[]]));
-    for (const path of new Set([...this.openJsonMap.keys(), ...this.openBinaryMap.keys()])) {
-      for (let directory = dirname(path); directory !== dirname(directory); directory = dirname(directory)) {
-        virtualCopies.get(directory)?.push(path);
+    // Only directory copies can contain buffered children. Bound the parent
+    // walk at the shortest possible source, even for deeply nested projects.
+    let shortest = Infinity;
+    for (const from of virtualCopies.keys()) {
+      if (!this.openJsonMap.has(from) && !this.openBinaryMap.has(from)) shortest = Math.min(shortest, from.length);
+    }
+    if (shortest !== Infinity) {
+      for (const path of new Set([...this.openJsonMap.keys(), ...this.openBinaryMap.keys()])) {
+        for (let dir = dirname(path); dir.length >= shortest; dir = dirname(dir)) {
+          virtualCopies.get(dir)?.push(path);
+          if (dir === dirname(dir)) break;
+        }
       }
     }
     for (const target of this.copyTargets) {
@@ -362,31 +390,70 @@ export class FileHandler {
     }
     timings["copy-preflight"] = performance.now() - started;
     started = performance.now();
-    for (const [filePath, data] of files) {
-      queue.add(
-        async () =>
-          await this.writeFile(filePath, JSON.stringify(data, null, 2), undefined, data).catch((err) =>
-            failedToWrite.push({ filePath, err })
-          )
-      );
-    }
-
-    for (const [filePath, data] of binaryFiles) {
-      queue.add(async () => await this.writeFile(filePath, data).catch((err) => failedToWrite.push({ filePath, err })));
-    }
-
+    // A shared cursor bounds the number of pending promises even for large sites.
+    let next = 0;
+    const worker = async () => {
+      while (next < files.length + binaryFiles.length) {
+        const i = next++;
+        const item = files[i] ?? binaryFiles[i - files.length];
+        const filePath = item[0];
+        try {
+          if (i < files.length) {
+            const data = files[i][1];
+            const compact = this.localCache?.isVault(filePath);
+            await this.writeFile(filePath, JSON.stringify(data, null, compact ? undefined : 2), undefined, data);
+          } else {
+            await this.writeFile(filePath, item[1]);
+          }
+        } catch (err) {
+          failedToWrite.push({ filePath, err });
+        }
+        progress.increment();
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, files.length + binaryFiles.length) }, worker));
     queue.on("completed", () => progress.increment());
-
-    await queue.onIdle();
 
     timings["writes"] = performance.now() - started;
     started = performance.now();
     // Copy chains retain serial semantics; independent targets can run together.
-    if ([...copySources.values()].some((source) => copySources.has(source))) queue.concurrency = 1;
+    const chained = [...copySources.values()].some((source) => copySources.has(source));
+    if (chained) queue.concurrency = 1;
     for (const target of this.copyTargets) {
       const { from, to, options } = target;
+      // The source was hashed during this save. If both identities still
+      // match, the destination already contains those exact bytes. Keep all
+      // collision checks above and skip reserialization, hashing and queueing.
+      const sourceDigest = this.writtenHashes.get(from);
+      if (
+        !chained &&
+        sourceDigest &&
+        hashableCopies.has(to) &&
+        copySources.get(to) === from &&
+        !this.captureRoot &&
+        !this.openBinaryMap.has(to) &&
+        this.localCache?.matches(from, sourceDigest.sha256) &&
+        this.localCache.matches(to, sourceDigest.sha256)
+      ) {
+        this.writtenFiles.add(to);
+        this.writtenHashes.set(to, sourceDigest);
+        this.openJsonMap.delete(to);
+        this.openJsonChanged.delete(to);
+        this.writeStats.skipped++;
+        this.writeStats.skippedBytes += sourceDigest.bytes;
+        this.reusedCopies++;
+        progress.increment();
+        continue;
+      }
       queue.add(async () => {
         try {
+          if (hashableCopies.has(to)) {
+            const packed = this.localCache?.read(from);
+            if (packed !== undefined) {
+              await this.writeFile(to, packed);
+              return;
+            }
+          }
           const json = this.openJsonMap.get(from);
           const known = this.writtenHashes.get(from);
           if (json && known && hashableCopies.has(to)) {

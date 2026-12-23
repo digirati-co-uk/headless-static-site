@@ -22,6 +22,24 @@ describe("file type cache path handling", () => {
     }
   });
 
+  test("refreshes type, id and label across builds and discards legacy type-only records", async () => {
+    const path = join(testDir, "resource.json");
+    const file = join(testDir, "file-types.json");
+    await writeFile(file, JSON.stringify({ [path]: "Collection" }));
+    await writeFile(path, JSON.stringify({ "@type": "sc:Manifest", "@id": "urn:1", label: "A" }));
+    const first = createFiletypeCache(file);
+    expect(await first.getFileType(path)).toBe("Manifest");
+    await first.save();
+    const next = createFiletypeCache(file);
+    expect(await next.getFileType(path)).toBe("Manifest");
+    expect(next.summary(path)).toMatchObject({ id: "urn:1", label: "A" });
+    await writeFile(path, JSON.stringify({ type: "Collection", id: "urn:2", label: "B" }));
+    expect(await next.getFileType(path)).toBe("Collection");
+    expect(next.summary(path)).toMatchObject({ id: "urn:2", label: "B" });
+    await rm(path);
+    expect(await next.getFileType(path)).toBeNull();
+  });
+
   test("detects type for absolute json path", async () => {
     const manifestPath = join(testDir, "absolute-manifest.json");
     await writeFile(

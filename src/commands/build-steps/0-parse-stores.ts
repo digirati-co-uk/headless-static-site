@@ -253,6 +253,10 @@ export async function parseStores(
     if (resource.source.type === "remote") return storeRequestCaches[resource.storeId].fetch(resource.path);
     if (resource.source.type === "memory")
       return effectiveStoreConfigs[resource.storeId].inputs[resource.source.index].resource;
+    if (!resource.virtual && resource.source.type === "disk") {
+      const summary = buildConfig.fileTypeCache?.summary(resource.source.filePath);
+      if (summary) return summary;
+    }
     return readIiifFile(files, resource.virtual ? resource.path : resource.source.filePath, !resource.virtual);
   };
   for (const resource of Object.values(storeResources).flat()) {

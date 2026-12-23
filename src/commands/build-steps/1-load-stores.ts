@@ -26,7 +26,8 @@ export async function loadStores(
   },
   buildConfig: BuildConfig,
   customFs?: IFS,
-  progressEvents?: BuildProgressCallbacks
+  progressEvents?: BuildProgressCallbacks,
+  reloadManifests?: readonly string[]
 ) {
   const fss = customFs || nfs;
   const fs = fss.promises;
@@ -143,6 +144,7 @@ export async function loadStores(
             caches[homepageCacheKey] !== `${buildConfig.configUrl}/${resource.slug}`;
           const shouldRebuild =
             !options.cache ||
+            (resource.type === "Manifest" && reloadManifests?.includes(resource.storeId)) ||
             corruptExtractionCache ||
             missingExtractionCache ||
             homepageChanged ||

@@ -24,7 +24,9 @@ export async function extract(
     allResources: Array<ActiveResourceJson>;
   },
   buildConfig: BuildConfig,
-  progressEvents?: BuildProgressCallbacks
+  progressEvents?: BuildProgressCallbacks,
+  prepareCollectors?: (temp: Record<string, Record<string, any>>) => Promise<void>,
+  observeCollector?: (id: string, outputs: string[], supported: boolean) => void
 ) {
   const {
     options,
@@ -408,16 +410,25 @@ export async function extract(
     temp[id] = Object.fromEntries(Object.entries(temp[id]).sort(([a], [b]) => compareResources(a, b)));
   }
 
+  if (!failures.length && prepareCollectors) {
+    try {
+      await prepareCollectors(temp);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
   for (const extraction of allExtractions) {
     if (failures.length) break;
     try {
       if (!extraction.collect || !temp[extraction.id]) continue;
       const extractionConfig = extractionConfigs[extraction.id] || {};
+      const before = observeCollector && new Set(buildConfig.managedMetaPaths);
       const resp = await extraction.collect(
         temp[extraction.id],
         { config, build: buildConfig, fileHandler: files },
         extractionConfig
       );
+      let supported = true;
       if (extraction.injectManifest && resp && resp.temp) {
         const inject = extraction.injectManifest;
         for (const manifestSlug of Object.keys(resp.temp)) {
@@ -441,11 +452,21 @@ export async function extract(
               extractionConfig
             );
             stats[extraction.id] = (stats[extraction.id] || 0) + performance.now() - startExtract;
+            // Membership can be restored from the published manifest. Other
+            // injected values depend on the complete set of resources.
+            if (before && (Object.keys(manifestInjected).some(key => key !== "meta") ||
+              Object.keys(manifestInjected.meta || {}).some(key => key !== "partOfCollections"))) {
+              supported = false;
+            }
             manifestCache.handleResponse(manifestInjected, extraction);
             await manifestCache.save();
           });
         }
         await queue.onIdle();
+      }
+      if (before) {
+        const outputs = [...buildConfig.managedMetaPaths].filter(path => !before.has(path));
+        observeCollector?.(extraction.id, outputs, supported);
       }
     } catch (error) {
       failures.push(error);

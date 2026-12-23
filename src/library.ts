@@ -1,4 +1,6 @@
 export * from "./commands/build";
+export type { PublicationPolicy } from "./util/publication.ts";
+export { rustImpact } from "./util/rust-engine.ts";
 export * from "./commands/generate";
 export * from "./util/file-handler";
 export * from "./util/get-config";
