@@ -10,7 +10,12 @@ import { stringToLang } from "./string-to-lang.ts";
 import type { ParsedResource, StoreApi } from "./store.ts";
 
 /** Materialise folder resources before the ordinary extraction/enrichment pipeline. */
-export async function materializeFolderCollections(store: IIIFJSONStore, api: StoreApi, resources: ParsedResource[]) {
+export async function materializeFolderCollections(
+  store: IIIFJSONStore,
+  api: StoreApi,
+  resources: ParsedResource[],
+  paths?: string[]
+) {
   const config: FolderCollectionsConfig = {
     ...api.build.config?.config?.["folder-collections"],
     ...store.config?.["folder-collections"],
@@ -28,7 +33,7 @@ export async function materializeFolderCollections(store: IIIFJSONStore, api: St
     );
   };
   const folders = new Map<string, string | undefined>();
-  for (const file of readFilteredFiles({ ...store, pattern: "**/{_collection,collection}.{json,yml,yaml}" })) {
+  for (const file of readFilteredFiles({ ...store, pattern: "**/{_collection,collection}.{json,yml,yaml}" }, paths)) {
     if (config.ignorePaths?.length && micromatch.isMatch(relative(store.path, dirname(file)), config.ignorePaths))
       continue;
     if (folders.has(dirname(file))) throw new Error(`Multiple collection sidecars in ${dirname(file)}`);
@@ -118,7 +123,9 @@ export async function materializeFolderCollections(store: IIIFJSONStore, api: St
   const concurrency = api.build.concurrency?.load ?? 4;
   for (let start = 0; start < children.length; start += concurrency) {
     const batch = children.slice(start, start + concurrency);
-    const sources = await Promise.all(batch.map((child) => readIiifFile(api.files, child.path)));
+    const sources = await Promise.all(
+      batch.map((child) => api.build.fileTypeCache?.summary(child.path) ?? readIiifFile(api.files, child.path))
+    );
     for (const [index, child] of batch.entries()) {
       const source = sources[index];
       const id = source.id || source["@id"];

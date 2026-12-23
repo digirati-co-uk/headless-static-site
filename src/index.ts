@@ -16,6 +16,10 @@ const program = new Command();
 program
   .command("build")
   .description("Build headless static site")
+  .option("--incremental", "Reuse stable local builds and replay manifest edits (default for full cached builds)")
+  .option("--no-incremental", "Run the full pipeline, including all generators and scripts")
+  .option("--reuse-inputs <policy>", "Reuse stable full builds under a deterministic JSON input policy")
+  .option("--rust-engine <path>", "Use an experimental hss-engine executable (absolute path)")
   .option("--no-cache", "Disable caching")
   .option("--no-extraction-cache", "Recompute cacheable extractions while retaining source caches")
   .option("--no-network-cache", "Disable network request caching")

@@ -2,12 +2,14 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import micromatch from "micromatch";
 import { readAllFiles } from "./read-all-files.ts";
 
-export function readFilteredFiles(store: {
-  path: string;
-  pattern?: string;
-  ignore?: string | string[];
-}) {
-  const allFiles = [...readAllFiles(store.path)].sort();
+export function readFilteredFiles(
+  store: {
+    path: string;
+    pattern?: string;
+    ignore?: string | string[];
+  },
+  allFiles = [...readAllFiles(store.path)].sort()
+) {
   if (!store.pattern && !store.ignore) return allFiles;
 
   const compile = (pattern: string) => ({

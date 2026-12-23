@@ -64,7 +64,8 @@ function getSidecarOwner(path: string, root: string, owners: Set<string>) {
 
 export const IIIFJSONStore: Store<IIIFJSONStore> = {
   async parse(store: IIIFJSONStore, api: StoreApi): Promise<ParsedResource[]> {
-    const allFiles = readFilteredFiles(store).filter((file) => !/(^|\/)_?collection\.(json|ya?ml)$/.test(file));
+    const paths = [...readAllFiles(store.path)].sort();
+    const allFiles = readFilteredFiles(store, paths).filter((file) => !/(^|\/)_?collection\.(json|ya?ml)$/.test(file));
     const fileNameToPath = rewritePath(store);
     const newAllFiles: Array<[string, string]> = [];
     const subFileMap = new Map<string, string[]>();
@@ -84,41 +85,49 @@ export const IIIFJSONStore: Store<IIIFJSONStore> = {
     }
 
     const manifests: ParsedResource[] = [];
+    await api.build.fileTypeCache.prime?.(newAllFiles.map(([file]) => file));
     const concurrency = api.build.concurrency?.load ?? 4;
-    for (let start = 0; start < newAllFiles.length; start += concurrency) {
-      const batch = newAllFiles.slice(start, start + concurrency);
-      const types = await Promise.all(batch.map(([file]) => api.build.fileTypeCache.getFileType(file)));
-      for (const [index, [file, fileWithoutExtension]] of batch.entries()) {
-        const fileType = types[index];
-        if (!fileType) {
-          api.build.log(`Warning: Could not determine file type for "${file}"`);
-        }
-        const source: ProtoResourceDirectory["resource.json"]["source"] = {
-          type: "disk",
-          path: store.path,
-          filePath: file,
-        };
-
-        if (store.path) {
-          const dir = dirname(file);
-          if (dir) {
-            source.relativePath = relative(store.path, dir);
-          }
-        }
-
-        manifests.push({
-          path: file,
-          slug: fileWithoutExtension,
-          type: fileType || "Manifest",
-          storeId: api.storeId,
-          subFiles: subFileMap.get(withoutExtension(file)),
-          source: source,
-          saveToDisk: true,
-          inputKey: store.inputKeys?.[file] || store.inputKeys?.[relative(store.path, file)],
-        });
+    // Keep disk reads in flight across slow files. Merge by discovery order.
+    const types: Array<string | null | undefined> = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < newAllFiles.length) {
+        const index = next++;
+        types[index] = await api.build.fileTypeCache.getFileType(newAllFiles[index][0]);
       }
+    };
+    const results = await Promise.allSettled(Array.from({ length: Math.min(newAllFiles.length, concurrency) }, worker));
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    for (const [index, [file, fileWithoutExtension]] of newAllFiles.entries()) {
+      const fileType = types[index];
+      if (!fileType) {
+        api.build.log(`Warning: Could not determine file type for "${file}"`);
+      }
+      const source: ProtoResourceDirectory["resource.json"]["source"] = {
+        type: "disk",
+        path: store.path,
+        filePath: file,
+      };
+
+      if (store.path) {
+        const dir = dirname(file);
+        if (dir) {
+          source.relativePath = relative(store.path, dir);
+        }
+      }
+
+      manifests.push({
+        path: file,
+        slug: fileWithoutExtension,
+        type: fileType || "Manifest",
+        storeId: api.storeId,
+        subFiles: subFileMap.get(withoutExtension(file)),
+        source: source,
+        saveToDisk: true,
+        inputKey: store.inputKeys?.[file] || store.inputKeys?.[relative(store.path, file)],
+      });
     }
-    return materializeFolderCollections(store, api, manifests);
+    return materializeFolderCollections(store, api, manifests, paths);
   },
 
   async invalidate(store: IIIFJSONStore, resource: ParsedResource, caches: ProtoResourceDirectory["caches.json"]) {
@@ -133,7 +142,8 @@ export const IIIFJSONStore: Store<IIIFJSONStore> = {
   async load(store: IIIFJSONStore, resource, directory, api): Promise<ProtoResourceDirectory | null> {
     const files = api.files;
     const cacheKey = await getKey(store, resource);
-    const json = await readIiifFile(files, resource.path, true);
+    const parsed = resource.virtual ? undefined : await api.build.fileTypeCache?.takeSource(resource.path);
+    const json = parsed ?? (await readIiifFile(files, resource.path, true));
     const vault = new Vault();
     const id = json?.id || json?.["@id"];
 

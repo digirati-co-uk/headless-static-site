@@ -38,6 +38,8 @@ export type BuildOptions = {
   config?: string;
   cache?: boolean;
   cacheRoot?: string;
+  /** Absolute path to a trusted, experimental hss-engine executable. */
+  rustEngine?: string;
   networkCache?: boolean;
   extractionCache?: boolean;
   exact?: string;
@@ -146,8 +148,9 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
   };
   const cpuConcurrency = normalizeConcurrency(concurrencyConfig.cpu, defaultCpuConcurrency);
   const ioConcurrency = normalizeConcurrency(concurrencyConfig.io, defaultIoConcurrency);
+  const localOnly = Object.values(config.stores || {}).every((store) => store.type === "iiif-json");
   const concurrency: QueueConcurrencySettings = {
-    load: normalizeConcurrency(concurrencyConfig.load, Math.min(4, ioConcurrency)),
+    load: normalizeConcurrency(concurrencyConfig.load, Math.min(localOnly ? 12 : 4, ioConcurrency)),
     link: normalizeConcurrency(concurrencyConfig.link, cpuConcurrency),
     extract: normalizeConcurrency(concurrencyConfig.extract, cpuConcurrency),
     enrich: normalizeConcurrency(concurrencyConfig.enrich, cpuConcurrency),
@@ -252,7 +255,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
     internalLogger = defaultLogger;
   };
 
-  const fileTypeCache = createFiletypeCache(files.resolve(join(cacheDir, "file-types.json")));
+  const fileTypeCache = createFiletypeCache(files.resolve(join(cacheDir, "file-types.json")), options.cache !== false);
 
   const scriptsPath = options.scripts || resolvedConfigSource.defaultScriptsPath;
   const globals = getNodeGlobals(await loadScripts({ ...options, scripts: scriptsPath, cwd }, log));
@@ -427,6 +430,7 @@ export async function getBuildConfig(options: BuildOptions, builtIns: BuildBuilt
     buildDir,
     filesDir,
     metaFiles,
+    managedMetaPaths,
     stores,
     concurrency,
 

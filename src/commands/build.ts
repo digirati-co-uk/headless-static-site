@@ -1,3 +1,5 @@
+import { discoverEngine } from "../util/discover-engine.ts";
+import { automaticPublication } from "../util/automatic-publication.ts";
 import { loadResourceSearchRecords } from "../util/resource-search-records.ts";
 import { emitSearch } from "./build-steps/7-emit-search.ts";
 import { collectionItemOrder } from "../finalize/collection-item-order.ts";
@@ -7,6 +9,7 @@ import { finalizeCollections } from "./build-steps/6-finalize-collections.ts";
 import { EXTRACTION_CACHE_COMMIT } from "../util/extraction-cache.ts";
 import { isSafeOutputPath } from "../output-validation.ts";
 import fs from "node:fs";
+import { LocalBuildCache } from "../util/local-build-cache.ts";
 import { createHash } from "node:crypto";
 import { watch as watchFs } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -49,6 +52,8 @@ import {
 import type { Enrichment } from "../util/enrich.ts";
 import type { Extraction } from "../util/extract.ts";
 import { FileHandler } from "../util/file-handler.ts";
+import { Publication, type PublicationPolicy } from "../util/publication.ts";
+import { RustEngine } from "../util/rust-engine.ts";
 import { type BuildBuiltIns, getBuildConfig, getExternalCacheDirectory } from "../util/get-build-config.ts";
 import { acquireCacheLock } from "../util/cache-lock.ts";
 import type { BuildConcurrencyConfig, IIIFRC, ResolvedConfigSource } from "../util/get-config.ts";
@@ -80,6 +85,8 @@ export type BuildOptions = {
   cache?: boolean;
   /** Programmatic external cache root. HSS owns the versioned layout below this directory. */
   cacheRoot?: string;
+  /** Absolute path to a trusted, experimental hss-engine executable. */
+  rustEngine?: string;
   networkCache?: boolean;
   extractionCache?: boolean;
   exact?: string;
@@ -219,7 +226,41 @@ const BUILD_PHASE_LABELS: Record<BuildStepId, string> = {
   "save-files": "Saving files",
 };
 
-export async function buildCommand(options: BuildOptions, command?: Command) {
+function canReuse(options: BuildOptions) {
+  return !(
+    options.dev ||
+    options.watch ||
+    options.stores?.length ||
+    options.exact ||
+    options.cacheRoot ||
+    options.cache === false ||
+    options.emit === false ||
+    options.onBuild ||
+    options.validate
+  );
+}
+
+export async function buildCommand(
+  { reuseInputs, incremental, ...options }: BuildOptions & { reuseInputs?: string; incremental?: boolean },
+  command?: Command
+) {
+  if (incremental !== undefined && reuseInputs !== undefined) {
+    throw new Error("Choose --incremental, --no-incremental or --reuse-inputs");
+  }
+  const automatic = canReuse(options) && !options.debug && !options.topics &&
+    options.networkCache !== false && options.extractionCache !== false &&
+    options.extract !== false && options.enrich !== false;
+  if (reuseInputs !== undefined || (incremental ?? automatic)) {
+    const policy = reuseInputs === undefined
+      ? undefined
+      : JSON.parse(await fs.promises.readFile(resolve(options.cwd || cwd(), reuseInputs), "utf8"));
+    const started = Date.now();
+    const report = await buildIfChanged({ ...options, ui: true }, policy);
+    console.log(report.reused ? "Reused unchanged publication" : "Built site (" + report.reason + ")");
+    console.log(`Done in ${Date.now() - started}ms`);
+    return;
+  }
+  if (options.rustEngine !== undefined && options.watch) throw new Error("Rust builds do not support watch mode");
   if (options.validate) {
     await validateCommand({ config: options.config });
   }
@@ -382,7 +423,91 @@ export async function build(options: BuildOptions, builtIns = defaultBuiltIns, c
   }
 }
 
+/** Publish a deterministic site. Omit the policy to discover local inputs.
+ * Hits return the public result only,
+ * without fabricating in-memory Vault objects or replaying JS callbacks. */
+export async function buildIfChanged(options: BuildOptions, policy?: PublicationPolicy) {
+  if (!canReuse(options)) {
+    throw new Error("Publication reuse requires a full local cached build without callbacks or validation");
+  }
+  const root = resolve(options.cwd || cwd());
+  const cache = resolve(root, defaultCacheDir);
+  const output = resolve(root, options.out || defaultBuildDir);
+  const binary = options.rustEngine ?? (policy === undefined ? discoverEngine() : undefined);
+  let engine: RustEngine | undefined;
+  let release;
+  try {
+    release = await acquireCacheLock(cache);
+    if (binary !== undefined) {
+      engine = new RustEngine(binary, cache, output);
+      if (!(await engine.start(options.rustEngine === undefined))) {
+        await engine.close();
+        engine = undefined;
+        console.warn("Native HSS helper unavailable, using Node");
+      }
+    }
+    const publication = new Publication(
+      options,
+      policy === undefined ? automaticPublication(root, cache, output, !!engine) : policy,
+      cache,
+      output,
+      engine,
+      defaultBuiltIns,
+      policy === undefined
+    );
+    const previous = await publication.lookup();
+    const report = () => ({
+      reason: publication.reason,
+      scanMs: publication.scanMs,
+      inputFiles: publication.inputFiles,
+    });
+    if (previous && publication.incremental) {
+      return { result: previous, reused: false as const, incremental: true as const, graph: publication.patch, ...report() };
+    }
+    if (previous) return { result: previous, reused: true as const, ...report() };
+    const full = await buildInternal({ ...options, cache: true }, defaultBuiltIns, {}, engine, publication);
+    return {
+      result: full.result,
+      reused: false as const,
+      ...report(),
+      timings: full.timings,
+      writes: full.buildConfig.files.writeStats,
+      reusedCopies: full.buildConfig.files.reusedCopies,
+      graph: full.rustGraph,
+    };
+  } finally {
+    await engine?.close();
+    await release?.();
+  }
+}
+
 async function buildWithExternalCacheFallback(options: BuildOptions, builtIns: BuildBuiltIns, context: BuildContext) {
+  if (options.rustEngine !== undefined) {
+    if (
+      options.cache === false ||
+      options.dev ||
+      options.watch ||
+      options.exact ||
+      options.stores?.length ||
+      options.cacheRoot ||
+      context.fileHandler ||
+      options.emit === false
+    ) {
+      throw new Error("Rust requires a full local build with caching and the default filesystem");
+    }
+    const root = options.cwd || cwd();
+    const engine = new RustEngine(
+      options.rustEngine,
+      resolve(root, builtIns.defaultCacheDir),
+      resolve(root, options.out || builtIns.defaultBuildDir)
+    );
+    try {
+      await engine.start();
+      return await buildInternal({ ...options, cache: true }, builtIns, context, engine);
+    } finally {
+      await engine.close();
+    }
+  }
   if (!options.cacheRoot) {
     return buildInternal(options, builtIns, context);
   }
@@ -470,7 +595,9 @@ async function buildInternal(
     progress,
     onEvent,
     fetch,
-  }: BuildContext = {}
+  }: BuildContext = {},
+  rust?: RustEngine,
+  publication?: Publication
 ) {
   const buildConfig = await getBuildConfig(
     {
@@ -493,6 +620,8 @@ async function buildInternal(
     }
   );
 
+  publication?.configure(buildConfig);
+  if (rust) buildConfig.fileTypeCache.useRust(rust);
   let discoveredResources = 0;
   let processedResources = 0;
   const progressCallbacks: BuildProgressCallbacks = {
@@ -529,9 +658,11 @@ async function buildInternal(
 
   const { time } = buildConfig;
   const timings: Record<string, number> = {};
+  fileHandler.localCache = undefined;
   buildConfig.files.clearProducerClaims();
   buildConfig.files.writtenFiles.clear();
   buildConfig.files.writtenHashes.clear();
+  buildConfig.files.reusedCopies = 0;
 
   await buildConfig.files.mkdir(buildConfig.cacheDir);
   // Collectors may write public metadata before enrichment setup runs.
@@ -549,7 +680,23 @@ async function buildInternal(
     }
   }
   if (buildConfig.options.emit && !buildConfig.options.dev && !isPartialBuild) {
-    await buildConfig.files.remove(buildConfig.buildDir);
+    const output = fileHandler.resolve(buildConfig.buildDir);
+    const cache = fileHandler.resolve(buildConfig.cacheDir);
+    if (
+      buildConfig.options.cache &&
+      !buildConfig.options.cacheRoot &&
+      fileHandler.fs === fs &&
+      !fileHandler.readSnapshot &&
+      !fileHandler.savedFiles &&
+      cache !== output &&
+      !cache.startsWith(output + sep) &&
+      !output.startsWith(cache + sep)
+    ) {
+      fileHandler.localCache = new LocalBuildCache(cache, output);
+    }
+    const prepareStarted = performance.now();
+    if (!(await fileHandler.localCache?.prepare())) await buildConfig.files.remove(buildConfig.buildDir);
+    timings["local-cache-prepare"] = performance.now() - prepareStarted;
   }
   if (buildConfig.options.emit) await buildConfig.files.mkdir(buildConfig.buildDir);
   if (isPartialBuild && buildConfig.options.emit) {
@@ -619,7 +766,7 @@ async function buildInternal(
 
   // Load stores.
   const stores = await runPhase("load-stores", "Loaded stores", () =>
-    loadStores(parsed, buildConfig, undefined, progressCallbacks)
+    loadStores(parsed, buildConfig, undefined, progressCallbacks, publication?.reloadManifests)
   );
 
   pathCache.allPaths = { ...stores.allPaths };
@@ -628,7 +775,7 @@ async function buildInternal(
 
   // Extract.
   const extractions = await runPhase("extract-resources", "Extracting resources", () =>
-    extract(stores, buildConfig, progressCallbacks)
+    extract(stores, buildConfig, progressCallbacks, publication?.captureCollectors, publication?.observeCollector)
   );
 
   const enrichments = await runPhase("enrich-resources", "Enriching resources", () =>
@@ -636,7 +783,7 @@ async function buildInternal(
   );
 
   const emitted = await runPhase("emit-files", "Emitting files", () =>
-    emit(stores, buildConfig, { canvasSearchIndex: enrichments.canvasSearchIndex })
+    emit(stores, buildConfig, { canvasSearchIndex: enrichments.canvasSearchIndex, observeReference: publication?.observeReference })
   );
 
   await runPhase("build-indices", "Building indices", () =>
@@ -695,13 +842,14 @@ async function buildInternal(
 
   if (buildConfig.options.emit) {
     const inventoryStarted = performance.now();
+    fileHandler.localCache?.prune(fileHandler.writtenFiles);
     const resolvedOutputRoot = buildConfig.files.resolve(buildConfig.buildDir);
     for (const path of previousOutput) {
       const absolute = join(resolvedOutputRoot, path);
       if (!buildConfig.files.writtenFiles.has(absolute)) await buildConfig.files.remove(absolute);
     }
     outputRoot = resolvedOutputRoot;
-    const inventory: OutputFile[] = [];
+    const inventory: OutputFile[] = rust ? await rust.inventory(fileHandler) : [];
     const inventoryQueue = new PQueue({ concurrency: buildConfig.concurrency.write });
     const visit = async (directory: string) => {
       const entries = await buildConfig.files.fs.promises.readdir(directory, { withFileTypes: true });
@@ -729,7 +877,7 @@ async function buildInternal(
         })
       );
     };
-    await visit(resolvedOutputRoot);
+    if (!rust) await visit(resolvedOutputRoot);
     timings["inventory"] = performance.now() - inventoryStarted;
     const descriptorsStarted = performance.now();
     if (buildConfig.config.output?.includeResourceDescriptors) {
@@ -812,6 +960,9 @@ async function buildInternal(
       JSON.stringify(manifest, null, 2)
     );
   }
+  const cacheStarted = performance.now();
+  await fileHandler.localCache?.commit().catch((error) => buildConfig.log("Could not persist local cache", error));
+  timings["local-cache-commit"] = performance.now() - cacheStarted;
   timings["save-files"] = Date.now() - saveStartedAt;
   await onEvent?.({
     type: "phase-completed",
@@ -839,7 +990,26 @@ async function buildInternal(
     );
   }
 
+  const action =
+    publication && manifest
+      ? await publication.observe(manifest, buildConfig, stores.allResources, extractions.collections).catch((error) => {
+          console.warn("Could not record HSS publication", error);
+          return undefined;
+        })
+      : undefined;
+  let rustGraph;
+  if (rust && manifest) {
+    const started = performance.now();
+    // Publication has already succeeded. Graph errors leave an unusable
+    // marker and must never cause a second execution of user hooks.
+    rustGraph = await rust.commit(manifest, fileHandler, action).catch((error) => {
+      console.warn("Could not commit HSS Rust graph", error);
+    });
+    timings["rust-graph"] = performance.now() - started;
+  }
+
   return {
+    ...(rustGraph ? { rustGraph } : {}),
     result,
     timings,
     emitted,

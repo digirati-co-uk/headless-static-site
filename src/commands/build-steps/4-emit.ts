@@ -20,7 +20,10 @@ export async function emit(
     idsToSlugs?: Record<string, { slug: string; type: string }>;
   },
   { options, configUrl, cacheDir, buildDir, log, imageServiceLoader, files, concurrency, config, lateCollectionThumbnails, lateCollectionOrdering }: BuildConfig,
-  { canvasSearchIndex }: { canvasSearchIndex?: CanvasSearchIndex }
+  { canvasSearchIndex, observeReference }: {
+    canvasSearchIndex?: CanvasSearchIndex;
+    observeReference?: (parent: string, reference: Record<string, unknown>) => void;
+  }
 ) {
   if (!options.emit) {
     return {};
@@ -376,6 +379,7 @@ export async function emit(
                   item.id = newId;
                 }
 
+                if (item.type === "Manifest") observeReference?.(manifest.slug, item);
                 let hasSnippet = snippets[item.id];
                 if (!hasSnippet) {
                   const lookup = item.id ? idToSlugMap[item.id] : null;

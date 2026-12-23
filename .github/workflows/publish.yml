@@ -44,24 +44,17 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - uses: pnpm/action-setup@a15d269cd4658e1107c09f1fabf4cbd7bd1f308a # v4.4.0
-        with:
-          version: 11
-          run_install: false
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
-      - run: pnpm run test
-      - run: pnpm run lint
-      - name: Pack checked build
-        run: npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: npm-package
-          path: ${{ runner.temp }}/iiif-hss-${{ steps.version.outputs.version }}.tgz
-          if-no-files-found: error
+
+  package:
+    needs: build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-package.yml
+    with:
+      commit: ${{ needs.build.outputs.commit }}
 
   publish:
-    needs: build
+    needs: [build, package]
     runs-on: ubuntu-latest
     permissions:
       id-token: write
