@@ -6,6 +6,30 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+// Remote actions require actual content identities even on a fresh machine.
+// Keep results in request order so no path is serialized a second time.
+pub fn hash_inputs(paths: &[PathBuf], portable: bool) -> Result<Vec<String>> {
+    let reserved = memchr::memmem::Finder::new(b"hss-portable.invalid");
+    paths
+        .par_iter()
+        .map(|path| {
+            let info = path.symlink_metadata()?;
+            ensure!(
+                info.is_file() && info.len() <= 128 * 1024 * 1024,
+                "invalid remote input"
+            );
+            let bytes = std::fs::read(path)?;
+            ensure!(bytes.len() as u64 == info.len(), "input size changed");
+            ensure!(
+                !portable || reserved.find(&bytes).is_none(),
+                "reserved URL in source"
+            );
+            let digest = Sha256::digest(bytes);
+            Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Stamp {
     digest: String,
@@ -153,6 +177,27 @@ mod tests {
         assert_ne!(base.refresh(vec![f.clone()])?, tree(root, false)?.digest);
         base.capture(root).unwrap();
         assert!(base.refresh(vec![root.join("untracked")]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_inputs_use_ordered_content_hashes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        fs::write(&a, "abc")?;
+        fs::write(&b, "")?;
+        let paths = [b.clone(), a];
+        assert_eq!(
+            hash_inputs(&paths, true)?,
+            [
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            ]
+        );
+        fs::write(&b, "https://hss-portable.invalid/a")?;
+        assert!(hash_inputs(&paths, true).is_err());
+        assert!(hash_inputs(&paths, false).is_ok());
         Ok(())
     }
 

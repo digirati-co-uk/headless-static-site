@@ -30,6 +30,18 @@ pub enum Command {
         #[serde(default)]
         detailed: bool,
     },
+    HashInputs {
+        paths: Vec<PathBuf>,
+        portable: bool,
+    },
+    Restore {
+        root: PathBuf,
+        data: String,
+        hash: String,
+        expanded: usize,
+        files: Vec<crate::restore::Entry>,
+        base: Option<String>,
+    },
     Patch {
         db: PathBuf,
         updates: std::collections::BTreeMap<String, String>,

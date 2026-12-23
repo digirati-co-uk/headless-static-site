@@ -19,7 +19,8 @@ export class RustSession {
     private timeoutMs = 60_000
   ) {
     if (!isAbsolute(binary)) throw new Error("Pass an absolute path to the trusted hss-engine executable");
-    const child = (this.child = spawn(binary, ["serve"], { shell: false, stdio: "pipe" }));
+    const { HSS_CACHE_KEY: _secret, ...env } = process.env;
+    const child = (this.child = spawn(binary, ["serve"], { shell: false, stdio: "pipe", env }));
     this.closed = new Promise((resolve) => {
       child.once("close", (code) => {
         this.fail("helper exited (" + code + ")");

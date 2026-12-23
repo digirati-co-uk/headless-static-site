@@ -125,18 +125,24 @@ function replacePrefix(bytes: Buffer, from: string, to: string) {
 }
 
 export function changedInput(before: Index["entries"], after: Index["entries"]) {
+  const inputs = changedInputs(before, after);
+  return inputs?.length === 1 ? inputs[0] : undefined;
+}
+
+export function changedInputs(before: Index["entries"], after: Index["entries"]) {
   if (before.length !== after.length) return;
-  let input: string | undefined;
+  const inputs: string[] = [];
   const dirs = [];
   for (let i = 0; i < before.length; i++) {
     const [path, key] = after[i];
     if (before[i][0] !== path) return;
     if (before[i][1] === key) continue;
     if (key.startsWith("d/") && before[i][1].startsWith("d/")) dirs.push(path);
-    else if (input || !key.startsWith("f/") || !before[i][1].startsWith("f/")) return;
-    else input = path;
+    else if (!key.startsWith("f/") || !before[i][1].startsWith("f/")) return;
+    else inputs.push(path);
   }
-  if (input && dirs.every((d) => d === dirname(input))) return input;
+  const parents = new Set(inputs.map((path) => dirname(path)));
+  if (inputs.length && dirs.every((d) => parents.has(d))) return inputs;
 }
 
 export async function prepareLabels(

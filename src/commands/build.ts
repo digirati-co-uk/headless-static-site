@@ -1,3 +1,4 @@
+import { RemoteBuild, type RemoteOptions } from "../remote-cache/build.ts";
 import { discoverEngine } from "../util/discover-engine.ts";
 import { automaticPublication } from "../util/automatic-publication.ts";
 import { loadResourceSearchRecords } from "../util/resource-search-records.ts";
@@ -208,7 +209,9 @@ export const defaultBuiltIns: BuildBuiltIns = {
   storeTypes,
   env: {
     DEV_SERVER: env.DEV_SERVER,
-    SERVER_URL: env.SERVER_URL,
+    get SERVER_URL() {
+      return env.SERVER_URL;
+    },
   },
 };
 
@@ -242,21 +245,34 @@ function canReuse(options: BuildOptions) {
 
 export async function buildCommand(
   { reuseInputs, incremental, ...options }: BuildOptions & { reuseInputs?: string; incremental?: boolean },
-  command?: Command
+  command?: Command,
+  remote?: RemoteOptions
 ) {
   if (incremental !== undefined && reuseInputs !== undefined) {
     throw new Error("Choose --incremental, --no-incremental or --reuse-inputs");
   }
-  const automatic = canReuse(options) && !options.debug && !options.topics &&
-    options.networkCache !== false && options.extractionCache !== false &&
-    options.extract !== false && options.enrich !== false;
+  const automatic =
+    canReuse(options) &&
+    !options.debug &&
+    !options.topics &&
+    options.networkCache !== false &&
+    options.extractionCache !== false &&
+    options.extract !== false &&
+    options.enrich !== false;
   if (reuseInputs !== undefined || (incremental ?? automatic)) {
-    const policy = reuseInputs === undefined
-      ? undefined
-      : JSON.parse(await fs.promises.readFile(resolve(options.cwd || cwd(), reuseInputs), "utf8"));
+    const policy =
+      reuseInputs === undefined
+        ? undefined
+        : JSON.parse(await fs.promises.readFile(resolve(options.cwd || cwd(), reuseInputs), "utf8"));
     const started = Date.now();
-    const report = await buildIfChanged({ ...options, ui: true }, policy);
-    console.log(report.reused ? "Reused unchanged publication" : "Built site (" + report.reason + ")");
+    const report = await buildIfChanged({ ...options, ui: true }, policy, automatic && !policy ? remote : undefined);
+    console.log(
+      report.reason === "remote-hit"
+        ? "Restored cached publication"
+        : report.reused
+          ? "Reused unchanged publication"
+          : "Built site (" + report.reason + ")"
+    );
     console.log(`Done in ${Date.now() - started}ms`);
     return;
   }
@@ -423,10 +439,64 @@ export async function build(options: BuildOptions, builtIns = defaultBuiltIns, c
   }
 }
 
+export async function previewCache(options: BuildOptions, remote: RemoteOptions) {
+  if (!canReuse(options)) throw Error("Preview requires a full cached publication");
+  const root = resolve(options.cwd || cwd()),
+    cache = resolve(root, defaultCacheDir),
+    output = resolve(root, options.out || defaultBuildDir);
+  const release = await acquireCacheLock(cache);
+  let engine: RustEngine | undefined;
+  try {
+    const binary = options.rustEngine ?? discoverEngine();
+    if (binary) {
+      engine = new RustEngine(binary, cache, output);
+      if (!(await engine.start(options.rustEngine === undefined))) {
+        await engine.close();
+        engine = undefined;
+      }
+    }
+    const publication = new Publication(
+      options,
+      automaticPublication(root, cache, output, !!engine),
+      cache,
+      output,
+      engine,
+      defaultBuiltIns,
+      true
+    );
+    return await new RemoteBuild(remote, root, cache, output, options, publication, engine).preview();
+  } finally {
+    try {
+      await engine?.close();
+    } finally {
+      await release();
+    }
+  }
+}
+
+export async function seedCache(options: BuildOptions, remote: RemoteOptions) {
+  if ((await remote.client.status()).scope !== "write") throw Error("Cache seed needs write access");
+  for (let i = 0; i < 3; i++) {
+    let outcome = "";
+    const result = await buildIfChanged(options, undefined, {
+      ...remote,
+      seed: true,
+      report(message) {
+        outcome = message;
+        remote.report?.(message);
+      },
+    });
+    if (outcome === "published" || outcome === "already published") return;
+    if (outcome !== "unconfirmed output" || result.reused)
+      throw Error("Cannot seed cache (" + (outcome || result.reason) + ")");
+  }
+  throw Error("Cache seed could not confirm stable full output");
+}
+
 /** Publish a deterministic site. Omit the policy to discover local inputs.
  * Hits return the public result only,
  * without fabricating in-memory Vault objects or replaying JS callbacks. */
-export async function buildIfChanged(options: BuildOptions, policy?: PublicationPolicy) {
+export async function buildIfChanged(options: BuildOptions, policy?: PublicationPolicy, remote?: RemoteOptions) {
   if (!canReuse(options)) {
     throw new Error("Publication reuse requires a full local cached build without callbacks or validation");
   }
@@ -435,6 +505,7 @@ export async function buildIfChanged(options: BuildOptions, policy?: Publication
   const output = resolve(root, options.out || defaultBuildDir);
   const binary = options.rustEngine ?? (policy === undefined ? discoverEngine() : undefined);
   let engine: RustEngine | undefined;
+  let hosted: RemoteBuild | undefined;
   let release;
   try {
     release = await acquireCacheLock(cache);
@@ -461,11 +532,35 @@ export async function buildIfChanged(options: BuildOptions, policy?: Publication
       scanMs: publication.scanMs,
       inputFiles: publication.inputFiles,
     });
+    if (remote?.client.enabled && !policy && (!previous || remote.seed)) {
+      hosted = new RemoteBuild(remote, root, cache, output, options, publication, engine);
+      const restored = await hosted.lookup();
+      if (restored && hosted.edited)
+        return {
+          result: restored,
+          reused: false as const,
+          incremental: true as const,
+          graph: publication.patch,
+          ...report(),
+          reason: "remote-edit",
+        };
+      if (restored) return { result: restored, reused: true as const, ...report(), reason: "remote-hit" };
+      if (previous && remote.seed && publication.publishable) await hosted.prepare();
+    }
     if (previous && publication.incremental) {
-      return { result: previous, reused: false as const, incremental: true as const, graph: publication.patch, ...report() };
+      return {
+        result: previous,
+        reused: false as const,
+        incremental: true as const,
+        graph: publication.patch,
+        ...report(),
+      };
     }
     if (previous) return { result: previous, reused: true as const, ...report() };
-    const full = await buildInternal({ ...options, cache: true }, defaultBuiltIns, {}, engine, publication);
+    const run = (fetch?: typeof globalThis.fetch) =>
+      buildInternal({ ...options, cache: true }, defaultBuiltIns, { fetch }, engine, publication);
+    const full = hosted ? await hosted.run(run) : await run();
+    if (full.result.status === "complete") await hosted?.prepare();
     return {
       result: full.result,
       reused: false as const,
@@ -476,8 +571,12 @@ export async function buildIfChanged(options: BuildOptions, policy?: Publication
       graph: full.rustGraph,
     };
   } finally {
-    await engine?.close();
-    await release?.();
+    try {
+      await engine?.close();
+    } finally {
+      await release?.();
+      await hosted?.finish();
+    }
   }
 }
 
@@ -671,9 +770,12 @@ async function buildInternal(
   let previousOutput: string[] = [];
   if (buildConfig.options.dev && buildConfig.options.emit && !isPartialBuild) {
     try {
-      const previous = JSON.parse(await buildConfig.files.fs.promises.readFile(
-        buildConfig.files.resolve(join(buildConfig.buildDir, "meta/build.json")), "utf8"
-      ));
+      const previous = JSON.parse(
+        await buildConfig.files.fs.promises.readFile(
+          buildConfig.files.resolve(join(buildConfig.buildDir, "meta/build.json")),
+          "utf8"
+        )
+      );
       previousOutput = (previous.files || []).map((file: OutputFile) => file.path).filter(isSafeOutputPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -783,7 +885,10 @@ async function buildInternal(
   );
 
   const emitted = await runPhase("emit-files", "Emitting files", () =>
-    emit(stores, buildConfig, { canvasSearchIndex: enrichments.canvasSearchIndex, observeReference: publication?.observeReference })
+    emit(stores, buildConfig, {
+      canvasSearchIndex: enrichments.canvasSearchIndex,
+      observeReference: publication?.observeReference,
+    })
   );
 
   await runPhase("build-indices", "Building indices", () =>
@@ -992,10 +1097,12 @@ async function buildInternal(
 
   const action =
     publication && manifest
-      ? await publication.observe(manifest, buildConfig, stores.allResources, extractions.collections).catch((error) => {
-          console.warn("Could not record HSS publication", error);
-          return undefined;
-        })
+      ? await publication
+          .observe(manifest, buildConfig, stores.allResources, extractions.collections)
+          .catch((error) => {
+            console.warn("Could not record HSS publication", error);
+            return undefined;
+          })
       : undefined;
   let rustGraph;
   if (rust && manifest) {

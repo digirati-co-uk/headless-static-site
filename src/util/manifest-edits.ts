@@ -9,7 +9,7 @@ import type { TreeStamp } from "./publication.ts";
 import type { BuildManifest } from "../output-contract.ts";
 import type { BuildOptions } from "../commands/build.ts";
 import type { observedGraph, RustEngine } from "./rust-engine.ts";
-import { changedInput, loadIndex, saveIndex, type LabelReceipt } from "./manifest-labels.ts";
+import { changedInputs, loadIndex, saveIndex, type LabelReceipt } from "./manifest-labels.ts";
 import { isSafeOutputPath } from "../output-validation.ts";
 import { getBuildConfig, type BuildBuiltIns } from "./get-build-config.ts";
 import { loadStores } from "../commands/build-steps/1-load-stores.ts";
@@ -22,7 +22,7 @@ import { loadResourceSearchRecords, projectSearchRecord } from "./resource-searc
 
 type Doc = Record<string, any>;
 type Contributions = Record<string, Doc>;
-type Index = {
+export type Index = {
   entries: [string, string][];
   parents?: Record<string, string[]>;
   sources: Record<string, ActiveResourceJson>;
@@ -32,6 +32,7 @@ type Index = {
   memberships: Record<string, string[]>;
   collectorOutputs?: Record<string, string[]>;
   labelChanged?: boolean;
+  pendingInputs?: string[];
   collectors: Record<string, { digest: string; keys: Record<string, string>; edits?: Record<string, unknown> }>;
 };
 export interface ManifestEditPolicy {
@@ -68,7 +69,7 @@ const hash = (data: string | Buffer) => createHash("sha256").update(data).digest
 const pretty = (doc: Doc) => Buffer.from(JSON.stringify(doc, null, 2));
 const json = (b: Buffer) => JSON.parse(b.toString("utf8"));
 const entries = (stamps: (TreeStamp | null)[]) => stamps.flatMap((s) => s!.entries!);
-async function storeContributions(path: string, id: string, data: Doc) {
+export async function storeContributions(path: string, id: string, data: Doc) {
   const bytes = JSON.stringify(data);
   const file = path + "." + hash(id);
   const tmp = file + "." + randomUUID();
@@ -200,7 +201,7 @@ function entry(data: Buffer, anchor: string, depth: number) {
   };
 }
 
-async function configure(options: BuildOptions, builtIns: BuildBuiltIns) {
+export async function configureEdit(options: BuildOptions, builtIns: BuildBuiltIns) {
   const tmp = await mkdtemp(join(tmpdir(), "hss-edit-"));
   try {
     const cfg = await getBuildConfig(
@@ -232,12 +233,12 @@ async function render(
   fresh: boolean,
   options: BuildOptions,
   builtIns: BuildBuiltIns,
-  ready: Awaited<ReturnType<typeof configure>> | undefined,
+  ready: Awaited<ReturnType<typeof configureEdit>> | undefined,
   hasSearchRecord: boolean,
   expectedOutputs: Record<string, string[]> | undefined,
   prepare: (temp: Contributions, injectors: Set<string>) => Promise<void>
 ) {
-  const { tmp, cfg } = ready ?? (await configure(options, builtIns));
+  const { tmp, cfg } = ready ?? (await configureEdit(options, builtIns));
   try {
     const { files, cacheDir, buildDir } = cfg;
     if (cfg.config.output?.includeResourceDescriptors) throw new Error("Descriptors require a full build");
@@ -336,10 +337,12 @@ export async function readEditIndex(
   const index = await loadIndex<Index>(path, receipt);
   if (!index) return;
   const next = entries(stamps);
-  const input = fresh ? changedInput(index.entries, next) : receipt.pending;
-  if (!input || !index.sources[input]) return;
-  const ready = await configure(options, builtIns);
-  return { index, next, input, ready };
+  const inputs = fresh
+    ? changedInputs(index.entries, next)
+    : (index.pendingInputs ?? (receipt.pending ? [receipt.pending] : undefined));
+  if (!inputs?.length || inputs.some((input) => !index.sources[input])) return;
+  const ready = await configureEdit(options, builtIns);
+  return { index, next, inputs, ready };
 }
 
 function localParents(index: Index, slug: string) {
@@ -354,7 +357,7 @@ function localParents(index: Index, slug: string) {
 
 export async function prepareEdit(
   path: string,
-  receipt: LabelReceipt,
+  receipt: Pick<LabelReceipt, "pending">,
   policy: ManifestEditPolicy,
   output: string,
   manifest: BuildManifest,
@@ -362,17 +365,18 @@ export async function prepareEdit(
   fresh: boolean,
   options: BuildOptions,
   builtIns: BuildBuiltIns,
-  loaded: Awaited<ReturnType<typeof readEditIndex>>
+  loaded: Awaited<ReturnType<typeof readEditIndex>>,
+  readBase?: (name: string) => Promise<Buffer>
 ) {
   if (!loaded) return;
-  const { index, next, input, ready } = loaded;
+  const { index, next, inputs, ready } = loaded;
   const files = new Map(manifest.files.map((f) => [f.path, f]));
   const writes = new Map<string, Buffer>();
   const read = async (name: string) => {
     if (!isSafeOutputPath(name) || !files.has(name)) throw new Error("Untracked output " + name);
     const staged = writes.get(name);
     if (staged) return staged;
-    const data = await readFile(join(output, name));
+    const data = readBase ? await readBase(name) : await readFile(join(output, name));
     if (hash(data) !== files.get(name)!.sha256) throw new Error("Output changed");
     return data;
   };
@@ -385,14 +389,14 @@ export async function prepareEdit(
     const source = index.sources[input];
     const { slug, id } = source;
     const previousMeta = json(await read(slug + "/meta.json"));
-    const parents = rust ? await rust.parents(slug) : localParents(index, slug);
+    const parents = rust && !index.parents ? await rust.parents(slug) : localParents(index, slug);
     const view = await render(
       source,
       previousMeta,
       fresh,
       options,
       builtIns,
-      input === loaded!.input ? ready : undefined,
+      input === inputs[0] ? ready : undefined,
       files.has(slug + "/search-record.json") && !!index.collectorOutputs,
       index.collectorOutputs,
       (temp, injectors) => mergeCollectors(path, index, slug, temp, policy, injectors, { read, write })
@@ -484,9 +488,14 @@ export async function prepareEdit(
     });
     index.labelChanged = fresh && !isDeepStrictEqual(meta.intlLabel, previousMeta.intlLabel);
   }
-  if (receipt.pending && receipt.pending !== input) await apply(receipt.pending, false);
-  await apply(input, fresh);
+  // Apply in order to a single overlay so shared collections and collectors
+  // always see earlier writes. The caller commits only a complete batch.
+  const prior = index.pendingInputs ?? (receipt.pending ? [receipt.pending] : []);
+  const touched = new Set(inputs);
+  for (const pending of prior) if (!touched.has(pending)) await apply(pending, false);
+  for (const input of inputs) await apply(input, fresh);
+  index.pendingInputs = fresh && inputs.length > 1 ? inputs : undefined;
   manifest.resources.canvases = canvases;
   index.entries = next;
-  return { index, pending: fresh ? input : undefined, writes };
+  return { index, pending: fresh ? inputs[0] : undefined, writes };
 }

@@ -40,6 +40,24 @@ fn execute(line: &[u8], locks: &mut Vec<File>, baseline: &mut snapshot::Baseline
         Command::Snapshot { roots, detailed } => {
             serde_json::to_value(snapshot::snapshot(&roots, detailed))?
         }
+        Command::HashInputs { paths, portable } => {
+            serde_json::to_value(snapshot::hash_inputs(&paths, portable)?)?
+        }
+        Command::Restore {
+            root,
+            data,
+            hash,
+            expanded,
+            files,
+            base,
+        } => serde_json::to_value(hss_engine::restore::restore(
+            &root,
+            &data,
+            &hash,
+            expanded,
+            &files,
+            base.as_deref(),
+        )?)?,
         Command::Patch {
             db,
             updates,

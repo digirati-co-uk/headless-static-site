@@ -133,6 +133,38 @@ export class RustEngine {
     return true;
   }
 
+  async hashInputs(paths: string[], portable: boolean) {
+    const result = await this.session.call({ op: "hashInputs", paths, portable });
+    if (!strings(result) || result.length !== paths.length || result.some((d) => !/^[a-f0-9]{64}$/.test(d)))
+      throw Error("Invalid remote input digests");
+    return result;
+  }
+
+  async restorePack(
+    root: string,
+    data: Buffer,
+    pack: { hash: string; expanded: number },
+    files: { path: string; size: number; offset: number; hash: string }[],
+    base?: string
+  ) {
+    const result = await this.session.call({
+      op: "restore",
+      root,
+      data: data.toString("base64"),
+      hash: pack.hash,
+      expanded: pack.expanded,
+      files,
+      base,
+    });
+    if (
+      !Array.isArray(result) ||
+      result.length !== files.length ||
+      result.some((row) => !Number.isSafeInteger(row?.bytes) || row.bytes < 0 || !/^[a-f0-9]{64}$/.test(row.sha256))
+    )
+      throw Error("Invalid native restore inventory");
+    return result as { bytes: number; sha256: string; hints?: unknown }[];
+  }
+
   async baseline() {
     const stamp = (await this.session.call({ op: "baseline", root: this.output })) as TreeStamp | null;
     if (stamp && (!Number.isSafeInteger(stamp.files) || !/^[0-9a-f]{64}$/.test(stamp.digest)))
@@ -278,7 +310,21 @@ export class RustEngine {
     const marker = digest(await readFile(markerPath));
     if (files.writtenHashes.get(markerPath)?.sha256 !== marker)
       throw new Error("HSS completion marker changed before graph commit");
-    const nodes = observedGraph(manifest, this.output, files);
+    return this.commitGraph(manifest, observedGraph(manifest, this.output, files), marker, action);
+  }
+
+  // Restores adopt file and action nodes. Portable edit receipts carry
+  // their own validated reverse resource edges, independent of this database.
+  async adopt(manifest: BuildManifest, action: PublicationRecord) {
+    const nodes = manifest.files.map((file) => ({
+      key: "file:" + file.path,
+      fingerprint: file.sha256,
+      dependencies: [],
+    }));
+    return this.commitGraph(manifest, nodes, action.marker, action);
+  }
+
+  private async commitGraph(manifest: BuildManifest, nodes: GraphNode[], marker: string, action?: PublicationRecord) {
     if (action && action.marker === marker) {
       // The publication consumes every declared input and every artifact,
       // including aggregate exports outside resource directories.
