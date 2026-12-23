@@ -10,7 +10,7 @@ import type { Publication } from "../util/publication.ts";
 import { exportEdits, importEdits, matchesSeed, metadata } from "./edits.ts";
 import { actionKey } from "./action.ts";
 import { CacheClient, type Context, hash } from "./client.ts";
-import { freeze, unpack, snapshotFile, packFiles, openSnapshot, neutral } from "./packs.ts";
+import { freeze, unpack, snapshotFile, packFiles, openSnapshot, previewLimits, neutral } from "./packs.ts";
 import { buildTranslations, createTranslationCache } from "./translations.ts";
 
 export interface RemoteOptions {
@@ -68,7 +68,8 @@ export class RemoteBuild {
     if (!("envelope" in ref)) throw Error("No matching portable baseline. Seed the trusted base first.");
     const base = ref.envelope;
     if (base.project !== access.project || base.epoch !== access.epoch) throw Error("Preview project changed");
-    const view = await openSnapshot(this.client, ref);
+    const limits = previewLimits(access.previewLimits);
+    const view = await openSnapshot(this.client, ref, limits);
     const stage = await mkdtemp(join(this.cache, "preview-"));
     try {
       const state = { ...this.publication.editState, path: join(stage, "index") };
@@ -82,7 +83,7 @@ export class RemoteBuild {
       const files = Array.from(writes, ([path, data]) => ({ path, bytes: data.length, sha256: hash(data) })).sort(
         (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
       );
-      if (files.some((f) => f.bytes > 8 * 1048576)) throw Error("Preview file exceeds Worker limit");
+      if (files.some((f) => f.bytes > limits.file(f.path))) throw Error("Preview file exceeds Worker limit");
       const action = hash(JSON.stringify(["hss-preview-v1", base.manifest, files]));
       const send = await packFiles(this.client, base, action, stage, files, async (file) => writes.get(file.path)!);
       await this.unchanged();

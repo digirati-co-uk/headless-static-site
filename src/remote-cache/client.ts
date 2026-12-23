@@ -133,7 +133,16 @@ export class CacheClient {
   async status() {
     const r = await this.#request("/status");
     return project
-      .extend({ name: z.string(), scope, previews: z.boolean().optional(), mode: z.string(), version: z.literal(1) })
+      .extend({
+        name: z.string(),
+        scope,
+        previews: z.boolean().optional(),
+        previewLimits: z
+          .object({ json: z.number().int().positive(), expanded: z.number().int().positive() })
+          .optional(),
+        mode: z.string(),
+        version: z.literal(1),
+      })
       .parse(r.json());
   }
   async lookup(action: string) {

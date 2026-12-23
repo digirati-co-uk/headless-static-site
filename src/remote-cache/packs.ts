@@ -340,9 +340,19 @@ export async function unpack(
   return final;
 }
 
+// Legacy Workers only support 8 MiB JSON inside 16 MiB packs. The build
+// marker stays capped even when the Worker can stream larger public files.
+export function previewLimits(advertised?: { json: number; expanded: number }) {
+  const json = Math.min(advertised?.json ?? 8 * MiB, 32 * MiB);
+  return {
+    expanded: Math.min(advertised?.expanded ?? 16 * MiB, 64 * MiB),
+    file: (path: string) => (path === marker || path.startsWith("_hss/") || !path.endsWith(".json") ? 8 * MiB : json),
+  };
+}
+
 // Read the signed index first. Verify a pack once on first use, including all
 // of its entries, and keep only a bounded working set of expanded bytes.
-export async function openSnapshot(client: CacheClient, ref: Snapshot) {
+export async function openSnapshot(client: CacheClient, ref: Snapshot, limits = previewLimits()) {
   const { envelope: e, lease } = ref;
   const m = parseSnapshot(await client.download("manifests", e.manifest, lease, 4 * MiB), e);
   const byPath = new Map(m.files.map((f) => [f.path, f]));
@@ -353,7 +363,7 @@ export async function openSnapshot(client: CacheClient, ref: Snapshot) {
   for (const f of m.files) {
     if (/^_hss(\/|$)/i.test(f.path)) check(/^_hss\/(edits|[a-f0-9]{64})\.json$/.test(f.path));
     if (f.path.endsWith(".json") && !f.path.startsWith("_hss/"))
-      check(f.size <= 8 * MiB && m.packs[f.pack].expanded <= 16 * MiB);
+      check(f.size <= limits.file(f.path) && m.packs[f.pack].expanded <= limits.expanded);
     rows[f.pack].push(f);
   }
   const stats = { packs: 0, totalPacks: m.packs.length, downloadedBytes: 0 };

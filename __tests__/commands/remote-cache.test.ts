@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { buildIfChanged, seedCache, previewCache } from "../../src/commands/build.ts";
 import { CacheClient, hash, verifyRef, type Snapshot } from "../../src/remote-cache/client.ts";
-import { materialize, neutral, parseSnapshot } from "../../src/remote-cache/packs.ts";
+import { materialize, neutral, parseSnapshot, previewLimits } from "../../src/remote-cache/packs.ts";
 import { createTranslationCache, translationKey } from "../../src/remote-cache/translations.ts";
 import { deployNetlifyDraft } from "../../src/remote-cache/netlify.ts";
 import { validateBuildOutput } from "../../src/output-validation.ts";
@@ -39,6 +39,19 @@ test("authenticates the exact signed ref and rejects wrong actions, keys and exp
   expect(() => verifyRef(ref, action, new Map())).toThrow();
   for (const change of [{ expires: 10 }, { epoch: 2 }, { project: randomUUID() }, { stored: 5 }])
     expect(() => verifyRef({ ...ref, envelope: { ...head, ...change } }, action, pub)).toThrow();
+});
+
+test("uses advertised preview limits only for public JSON and caps the client working set", () => {
+  const MiB = 1048576;
+  const name = "meta/image-services.json";
+  expect(previewLimits().file(name)).toBe(8 * MiB);
+  expect(previewLimits().expanded).toBe(16 * MiB);
+  const limits = previewLimits({ json: 128 * MiB, expanded: 128 * MiB });
+  expect(limits.file(name)).toBe(32 * MiB);
+  expect(limits.expanded).toBe(64 * MiB);
+  for (const path of ["meta/build.json", "_hss/preview.json", "meta/manifests.db"])
+    expect(limits.file(path)).toBe(8 * MiB);
+  expect(previewLimits({ json: 12 * MiB, expanded: 24 * MiB }).file(name)).toBe(12 * MiB);
 });
 
 test("validates the complete path namespace and pack boundaries before extraction", () => {
