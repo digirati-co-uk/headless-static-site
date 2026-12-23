@@ -70,7 +70,7 @@ function requireUrl(value: unknown, file: string, field: string) {
   }
 }
 
-function validatePortableRuntimeHints(value: unknown, file: string) {
+export function validatePortableRuntimeHints(value: unknown, file: string) {
   if (!value || typeof value !== "object" || !("hss:runtime" in value)) {
     return;
   }

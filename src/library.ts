@@ -20,3 +20,8 @@ export {
   type CollectionDiscoveryOptions,
   type RemoteDiscoveryLimits,
 } from "./stores/iiif-remote-discovery.ts";
+
+export { createTranslationCache, translationKey, type Translation } from "./remote-cache/translations.ts";
+export { CacheClient as HssCacheClient } from "./remote-cache/client.ts";
+export type { RemoteOptions } from "./remote-cache/build.ts";
+export { deployNetlifyDraft } from "./remote-cache/netlify.ts";

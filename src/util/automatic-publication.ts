@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -9,13 +9,31 @@ import type { ManifestEditPolicy } from "./manifest-edits.ts";
 
 // Discover inputs before loading project code. Split only ancestors of the
 // output/cache so nested output paths cannot hide their source siblings.
-function projectInputs(root: string, cache: string, output: string) {
+export function projectInputs(root: string, cache: string, output: string) {
   const paths: string[] = [];
   function visit(dir: string) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === ".git" || entry.name === "node_modules") continue;
       const path = join(dir, entry.name);
       if (path === output || path === cache) continue;
+      if (dir === root && entry.name === ".env" && entry.isFile()) {
+        // A file containing only transport settings has no site semantics.
+        // Mixed or ambiguous dotenv input keeps conservative local invalidation.
+        let contents: string;
+        try {
+          contents = readFileSync(path, "utf8");
+        } catch {
+          paths.push(path);
+          continue;
+        }
+        const lines = contents.split(/\r?\n/);
+        if (
+          lines.every((line) =>
+            /^\s*(?:#.*|(?:export\s+)?HSS_CACHE(?:_KEY)?\s*=\s*["']?[\w-]*["']?\s*(?:#.*)?)?$/.test(line)
+          )
+        )
+          continue;
+      }
       if (entry.isDirectory() && [output, cache].some((p) => p.startsWith(path + sep))) visit(path);
       else paths.push(path);
     }
@@ -209,7 +227,7 @@ export function automaticPublication(root: string, cache: string, output: string
     inputs: projectInputs(root, cache, output),
     // Launcher bookkeeping changes between invocations of the same build.
     environment: Object.keys(process.env)
-      .filter((name) => !["_", "OLDPWD", "SHLVL"].includes(name))
+      .filter((name) => !["_", "OLDPWD", "SHLVL", "HSS_CACHE", "HSS_CACHE_KEY"].includes(name))
       .sort(),
     equivalenceKey,
     // Resolved from the configured pipeline during a full observation.

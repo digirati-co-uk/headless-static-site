@@ -44,7 +44,7 @@ pub struct Item {
     sha256: String,
 }
 
-fn safe(path: &str) -> bool {
+pub(crate) fn safe(path: &str) -> bool {
     !path.contains(['\\', '\0'])
         && !matches!(path.as_bytes(), [b'a'..=b'z' | b'A'..=b'Z', b':', ..])
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))

@@ -44,6 +44,7 @@ export type PublicationRecord = {
   marker: string;
   output: string;
   inventory: string;
+  liveInput?: boolean;
   stable: boolean;
 };
 
@@ -99,6 +100,56 @@ export class Publication {
   private readonly state: string;
   private readonly context: string;
   private previous?: PublicationRecord;
+  private full?: PublicationRecord;
+  liveInput = false;
+
+  // Only a local pair of equivalent full observations can authorize a seed.
+  // Restores and edits are reusable locally, never evidence for a new upload.
+  get publishable() {
+    const record = this.full ?? (!this.incremental && this.reason === "unchanged" ? this.previous : undefined);
+    return !!(record?.stable && record.inventory && !record.labels?.pending && !record.liveInput);
+  }
+
+  get remoteInputs() {
+    if (!this.key || this.previous?.labels?.pending || this.reason === "output-changed") return;
+    if (this.before.some((stamp) => !stamp?.entries)) return;
+    return this.before.flatMap((stamp) => stamp!.entries!);
+  }
+
+  async inputsUnchanged() {
+    const now = await this.scan(this.roots);
+    return !!this.key && now.every((stamp, i) => stamp && stamp.digest === this.before[i]?.digest);
+  }
+
+  private readonly portableEdits: boolean;
+  get editState() {
+    if (!this.automatic || !this.policy.manifestEdits || !this.builtIns) throw Error("Missing edit policy");
+    return {
+      path: this.state + ".labels",
+      context: this.context,
+      receipt: (this.full ?? this.previous)?.labels,
+      stamps: this.before,
+      options: this.options,
+      builtIns: this.builtIns,
+      policy: this.policy.manifestEdits,
+    };
+  }
+
+  async adopt(manifest: BuildManifest, labels?: LabelReceipt) {
+    const [stamp] = await this.scan([this.output]);
+    if (!stamp || !this.key || stamp.files !== manifest.files.length + 1) throw Error("Invalid restored publication");
+    const record: PublicationRecord = {
+      key: this.key,
+      marker: hash(await readFile(join(this.output, "meta/build.json"))),
+      output: stamp.digest,
+      inputs: this.roots.map((p, i) => [p, this.before[i]!.digest]),
+      inventory: "",
+      labels,
+      stable: true,
+    };
+    if (this.rust) await this.rust.adopt(manifest, record);
+    else await this.saveRecord(record);
+  }
   private key?: string;
   private before: (TreeStamp | null)[] = [];
   incremental = false;
@@ -168,6 +219,9 @@ export class Publication {
     private automatic = false
   ) {
     const cwd = resolve(options.cwd || process.cwd());
+    // Preserve reverse edges for a later explicit seed, even when the first
+    // two observations ran offline without cache credentials.
+    this.portableEdits = this.automatic && existsSync(join(cwd, "hss-cache.json"));
     if (
       policy?.deterministic !== true ||
       typeof policy.version !== "string" ||
@@ -246,6 +300,16 @@ export class Publication {
     return result;
   }
 
+  async captureInputs() {
+    this.before = await this.scan(this.roots, !!(this.policy.manifestLabels || this.policy.manifestEdits));
+    if (this.before.some((s) => !s)) {
+      this.reason = "unverifiable-input";
+      return;
+    }
+    this.inputFiles = this.before.reduce((n, s) => n + s!.files, 0);
+    this.key = hash(JSON.stringify([this.context, this.before.map((s) => [s!.digest, s!.files])]));
+  }
+
   async lookup() {
     try {
       const raw = this.rust ? this.rust.previousAction : await readFile(this.state, "utf8");
@@ -257,13 +321,8 @@ export class Publication {
       /* No valid local publication. */
     }
     const prev = this.previous;
-    this.before = await this.scan(this.roots, !!(this.policy.manifestLabels || this.policy.manifestEdits));
-    if (this.before.some((s) => !s)) {
-      this.reason = "unverifiable-input";
-      return;
-    }
-    this.inputFiles = this.before.reduce((n, s) => n + s!.files, 0);
-    this.key = hash(JSON.stringify([this.context, this.before.map((s) => [s!.digest, s!.files])]));
+    await this.captureInputs();
+    if (!this.key) return;
     if (!prev) return;
     const changed = prev.key !== this.key;
     const edit = changed || !!prev.labels?.pending;
@@ -444,6 +503,7 @@ export class Publication {
       key: this.key,
       marker,
       inventory,
+      liveInput: this.liveInput || (this.previous?.key === this.key && this.previous.liveInput),
       stable,
       output: output.digest,
       inputs: this.roots.map((p, i) => [p, this.before[i]!.digest]),
@@ -464,7 +524,7 @@ export class Publication {
         this.references,
         this.automatic ? this.collectorOutputs : undefined,
         collections,
-        this.rust ? undefined : observedGraph(manifest, this.output, config.files)
+        this.rust && !this.portableEdits ? undefined : observedGraph(manifest, this.output, config.files)
       );
     }
     if (this.rust && this.policy.manifestLabels) {
@@ -480,6 +540,7 @@ export class Publication {
       );
     }
     if (!this.rust) await this.saveRecord(record);
+    this.full = record;
     return record;
   }
 

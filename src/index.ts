@@ -1,15 +1,17 @@
 #!/usr/bin/env node
 
+import { deployNetlifyDraft } from "./remote-cache/netlify.ts";
+import { useNeutralOrigin } from "./remote-cache/action.ts";
+import { cliCache } from "./remote-cache/cli.ts";
 import { argv } from "node:process";
 import { Command } from "commander";
-import { buildCommand } from "./commands/build";
+import { buildCommand, seedCache, previewCache } from "./commands/build";
 import { generateCommand } from "./commands/generate.ts";
 import { initCommand } from "./commands/init.ts";
 import { searchIndexCommand } from "./commands/search-index.ts";
 import { serveCommand } from "./commands/serve.ts";
 import { validateCommand } from "./commands/validate.ts";
 import { warmCommand } from "./commands/warm.ts";
-import "dotenv/config";
 
 const program = new Command();
 
@@ -40,7 +42,51 @@ program
   .option("--python", "Allow python scripts")
   .option("--topics", "Flush topic data to /topics folder")
   .option("-o, --out <path>", "Output path")
-  .action(buildCommand);
+  .action((options, command) => buildCommand(options, command, cliCache()));
+
+program
+  .command("netlify-draft")
+  .description("Submit a completed build to Netlify as an unpublished draft")
+  .requiredOption("--site <site>", "Netlify site ID")
+  .option("-o, --out <path>", "Completed build directory", ".iiif/build")
+  .option("--index <path>", "Additional static index.html")
+  .action(async ({ site, out, index }) => {
+    const token = process.env.NETLIFY_AUTH_TOKEN;
+    if (!token) throw Error("Set NETLIFY_AUTH_TOKEN for draft deployment");
+    const html = index ? await (await import("node:fs/promises")).readFile(index) : undefined;
+    console.log(JSON.stringify(await deployNetlifyDraft(out, { site, token, index: html })));
+  });
+
+const cache = program.command("cache").description("Manage the optional remote cache");
+cache.command("status").action(async () => {
+  const remote = cliCache();
+  if (!remote) return console.log("HSS cache disabled");
+  const { name, scope, mode, previews } = await remote.client.status();
+  console.log(JSON.stringify({ name, scope, mode, previews: !!previews }));
+});
+cache
+  .command("preview")
+  .description("Publish a temporary IIIF preview from a trusted neutral cache baseline")
+  .option("-s, --scripts <path>", "Build scripts")
+  .option("-o, --out <path>", "Output path used by the baseline")
+  .action(async (options) => {
+    const remote = cliCache();
+    if (!remote) throw Error("Remote cache unavailable");
+    await useNeutralOrigin();
+    console.log(JSON.stringify(await previewCache({ ...options, ui: false }, remote)));
+  });
+
+cache
+  .command("seed")
+  .description("Publish a stable full build, running the pipeline up to three times if necessary")
+  .option("-s, --scripts <path>", "Build scripts")
+  .option("-o, --out <path>", "Output path")
+  .action(async (options) => {
+    const remote = cliCache();
+    if (!remote) throw Error("Remote cache unavailable");
+    await useNeutralOrigin();
+    await seedCache({ ...options, ui: true }, remote);
+  });
 
 program
   //
